@@ -551,48 +551,72 @@ export class AutonomousTrader {
               const upperWick = lastCandle.high - Math.max(lastCandle.open, lastCandle.close);
               const lowerWick = Math.min(lastCandle.open, lastCandle.close) - lastCandle.low;
 
-              // Bullish Rejection Hammer / Absorption:
-              // Long lower shadow (>= 1.4x body & >= 40% of range), small upper shadow, low touched/tested 20 EMA, close >= 20 EMA
+              // 1. Bullish Hammer / Pinbar (at 9 EMA or 20 EMA)
               const isBullishHammer = (
-                range >= 8.0 &&
-                lowerWick >= 1.4 * body &&
-                lowerWick >= 0.40 * range &&
-                upperWick <= 0.35 * range &&
-                lastCandle.low <= ema20 + 8.0 &&
-                lastCandle.close >= ema20
+                range >= 6.0 &&
+                lowerWick >= 1.2 * body &&
+                lowerWick >= 0.32 * range &&
+                lastCandle.low <= ema9 + 4.0 &&
+                lastCandle.close >= ema9 - 3.0
               );
 
-              // Bullish Engulfing:
-              // Current candle is green, prev was red, current body engulfs prev body, closes above 20 EMA
+              // 2. 9 EMA Momentum Bounce (Fast trend rider)
+              const is9EMABounce = (
+                lastCandle.low <= ema9 + 3.0 &&
+                lastCandle.close > lastCandle.open &&
+                (lastCandle.close - lastCandle.low) / range >= 0.52 &&
+                range >= 7.0
+              );
+
+              // 3. 20 EMA Pullback Bounce (Deep value pullback)
+              const is20EMABounce = (
+                lastCandle.low <= ema20 + 6.0 &&
+                lastCandle.close >= ema20 &&
+                lastCandle.close > lastCandle.open &&
+                range >= 7.0
+              );
+
+              // 4. Bullish Engulfing at 9 EMA / 20 EMA
               const isBullishEngulfing = (
                 lastCandle.close > lastCandle.open &&
                 prevCandle.close < prevCandle.open &&
                 lastCandle.close >= prevCandle.open &&
-                lastCandle.open <= prevCandle.close &&
-                lastCandle.close >= ema20 &&
-                lastCandle.low <= ema20 + 8.0
+                lastCandle.low <= ema9 + 5.0 &&
+                range >= 7.0
               );
 
-              // Bearish Rejection Shooting Star / Supply Trap:
-              // Long upper shadow (>= 1.4x body & >= 40% of range), small lower shadow, high spiked/tested 20 EMA, close <= 20 EMA
+              // 5. Bearish Shooting Star / Inverted Pinbar (at 9 EMA or 20 EMA)
               const isShootingStar = (
-                range >= 8.0 &&
-                upperWick >= 1.4 * body &&
-                upperWick >= 0.40 * range &&
-                lowerWick <= 0.35 * range &&
-                lastCandle.high >= ema20 - 8.0 &&
-                lastCandle.close <= ema20
+                range >= 6.0 &&
+                upperWick >= 1.2 * body &&
+                upperWick >= 0.32 * range &&
+                lastCandle.high >= ema9 - 4.0 &&
+                lastCandle.close <= ema9 + 3.0
               );
 
-              // Bearish Engulfing:
-              // Current candle is red, prev was green, current body engulfs prev body, closes below 20 EMA
+              // 6. 9 EMA Momentum Rejection
+              const is9EMARejection = (
+                lastCandle.high >= ema9 - 3.0 &&
+                lastCandle.close < lastCandle.open &&
+                (lastCandle.high - lastCandle.close) / range >= 0.52 &&
+                range >= 7.0
+              );
+
+              // 7. 20 EMA Resistance Rejection
+              const is20EMARejection = (
+                lastCandle.high >= ema20 - 6.0 &&
+                lastCandle.close <= ema20 &&
+                lastCandle.close < lastCandle.open &&
+                range >= 7.0
+              );
+
+              // 8. Bearish Engulfing at 9 EMA / 20 EMA
               const isBearishEngulfing = (
                 lastCandle.close < lastCandle.open &&
                 prevCandle.close > prevCandle.open &&
                 lastCandle.close <= prevCandle.open &&
-                lastCandle.open >= prevCandle.close &&
-                lastCandle.close <= ema20 &&
-                lastCandle.high >= ema20 - 8.0
+                lastCandle.high >= ema9 - 5.0 &&
+                range >= 7.0
               );
 
               const trend = ema9 >= ema20 ? 'BULLISH' : 'BEARISH';
@@ -606,8 +630,12 @@ export class AutonomousTrader {
                 swingHigh: Number(swingHigh.toFixed(asset.decimals)),
                 swingLow: Number(swingLow.toFixed(asset.decimals)),
                 isBullishHammer,
+                is9EMABounce,
+                is20EMABounce,
                 isBullishEngulfing,
                 isShootingStar,
+                is9EMARejection,
+                is20EMARejection,
                 isBearishEngulfing,
                 rejectionDetails: {
                   body: Number(body.toFixed(1)),
@@ -1203,64 +1231,64 @@ export class AutonomousTrader {
     const trend = struct.trend; // 'BULLISH' or 'BEARISH'
     const atr = struct.atr || 25.0;
     const emaSpread = Math.abs(ema9 - ema20);
-    const minSpread = 8.0;
+    const minSpread = 6.0;
 
-    // 3.1 Sideways / Chop Filter: Minimum 8.0 points separation on Nifty 50 to confirm a real trending regime!
+    // 3.1 Sideways / Chop Filter: Minimum 6.0 points separation on Nifty 50 to confirm a real trending regime!
     if (emaSpread < minSpread) {
       this.scannerStatus = `⚠️ Dead Zone Chop: 9 EMA & 20 EMA are compressed (Δ ₹${emaSpread.toFixed(1)} < ₹${minSpread} pts). Bot is sitting on hands to prevent whipsaw (Zero Guesswork).`;
       return;
     }
 
-    // Candlestick Pattern Triggers
-    const isBullishAction = struct.isBullishHammer || struct.isBullishEngulfing;
-    const isBearishAction = struct.isShootingStar || struct.isBearishEngulfing;
+    // Candlestick Pattern Triggers (Dual Zone: 9 EMA Momentum + 20 EMA Deep Value)
+    const isBullishAction = struct.isBullishHammer || struct.is9EMABounce || struct.is20EMABounce || struct.isBullishEngulfing;
+    const isBearishAction = struct.isShootingStar || struct.is9EMARejection || struct.is20EMARejection || struct.isBearishEngulfing;
 
-    // Symmetrical High-Probability Pullback Setups (100% Deterministic Quant Execution - ZERO TUKKA)
+    // Symmetrical High-Probability Trend Setups (Dual Zone 9 EMA & 20 EMA)
     let setupType = null;
     let patternName = null;
 
     // Symmetrical BUY / LONG Candidate:
-    // 1. Confirmed Uptrend: 9 EMA >= 20 EMA + 8.0 pts
-    // 2. Candlestick Price Action: Tested 20 EMA and formed Bullish Hammer / Pinbar OR Bullish Engulfing
-    // 3. 20 EMA Support Zone: within 28 pts of 20 EMA
-    // 4. RSI Sweet Spot: 45 to 68
-    // 5. Room to swing: not slamming into major swing resistance
+    // 1. Confirmed Uptrend: 9 EMA >= 20 EMA + 6.0 pts
+    // 2. Candlestick Price Action: 9 EMA bounce/pinbar OR 20 EMA pullback bounce OR Engulfing
+    // 3. RSI in sweet spot: 45 to 76 (healthy momentum, not oversold)
     if (
       trend === 'BULLISH' &&
       (ema9 >= ema20 + minSpread) &&
       isBullishAction &&
-      (currentPrice >= ema20 - 6.0 && currentPrice <= ema20 + 28.0) &&
-      (rsi >= 45 && rsi <= 68) &&
-      (currentPrice < (struct.swingHigh || 999999) - 8.0)
+      (rsi >= 45 && rsi <= 76)
     ) {
       setupType = 'BUY';
       patternName = struct.isBullishHammer
-        ? 'Bullish Hammer / Pinbar Rejection at 20 EMA'
-        : 'Bullish Engulfing at 20 EMA Support';
+        ? 'Bullish Pinbar at 9 EMA'
+        : struct.is9EMABounce
+        ? '9 EMA Momentum Bounce'
+        : struct.is20EMABounce
+        ? '20 EMA Pullback Bounce'
+        : 'Bullish Engulfing at 9 EMA';
     }
 
     // Symmetrical SELL / SHORT Candidate:
-    // 1. Confirmed Downtrend: 9 EMA <= 20 EMA - 8.0 pts
-    // 2. Candlestick Price Action: Tested 20 EMA and formed Shooting Star / Inverted Pinbar OR Bearish Engulfing
-    // 3. 20 EMA Resistance Zone: within 28 pts of 20 EMA
-    // 4. RSI Sweet Spot: 32 to 55
-    // 5. Room to swing: not bouncing off major swing support
+    // 1. Confirmed Downtrend: 9 EMA <= 20 EMA - 6.0 pts
+    // 2. Candlestick Price Action: 9 EMA rejection/shooting star OR 20 EMA resistance rejection OR Engulfing
+    // 3. RSI in sweet spot: 24 to 55 (healthy momentum, not overbought)
     if (
       trend === 'BEARISH' &&
       (ema9 <= ema20 - minSpread) &&
       isBearishAction &&
-      (currentPrice <= ema20 + 6.0 && currentPrice >= ema20 - 28.0) &&
-      (rsi <= 55 && rsi >= 32) &&
-      (currentPrice > (struct.swingLow || 0) + 8.0)
+      (rsi <= 55 && rsi >= 24)
     ) {
       setupType = 'SELL';
       patternName = struct.isShootingStar
-        ? 'Shooting Star Rejection at 20 EMA'
-        : 'Bearish Engulfing at 20 EMA Resistance';
+        ? 'Shooting Star at 9 EMA'
+        : struct.is9EMARejection
+        ? '9 EMA Momentum Rejection'
+        : struct.is20EMARejection
+        ? '20 EMA Resistance Rejection'
+        : 'Bearish Engulfing at 9 EMA';
     }
 
     if (!setupType) {
-      const neededAction = trend === 'BULLISH' ? 'Bullish Hammer / Pinbar at 20 EMA' : 'Shooting Star / Supply Trap at 20 EMA';
+      const neededAction = trend === 'BULLISH' ? '9/20 EMA Pullback Bounce or Pinbar' : '9/20 EMA Resistance Rejection or Shooting Star';
       this.scannerStatus = `Radar Active: Watching ${asset.name} @ ₹${currentPrice} | Trend: ${trend === 'BEARISH' ? '🔴 DOWNTREND' : '🟢 UPTREND'} (9 EMA: ₹${ema9} | 20 EMA: ₹${ema20} | Spread: ₹${emaSpread.toFixed(1)} pts | RSI: ${rsi}) | Awaiting ${neededAction}. Zero Guesswork / Pure Price Action.`;
 
       // Periodic Continuous AI Market Structure Study (~every 3-4 minutes)
