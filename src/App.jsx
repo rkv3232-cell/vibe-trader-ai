@@ -3242,7 +3242,7 @@ export default function App() {
                               <span>•</span>
                               {botState?.scannerStatus?.includes('Closed') ? (
                                 <span className="text-[10px] font-mono font-bold text-amber-400 bg-amber-950/60 border border-amber-500/30 px-2 py-0.5 rounded flex items-center gap-1">
-                                  <span>🔒 Weekend Closed (Mon 9:15 AM)</span>
+                                  <span>🔒 Market Closed (Opens 9:15 AM IST)</span>
                                 </span>
                               ) : (
                                 <button
