@@ -143,6 +143,7 @@ export class AutonomousTrader {
     // Real-Time 6-Repo Quant Engine states
     this.lastTradingAgentsDebate = null;
     this.lastVectorBtResult = null;
+    this.cachedFearGreed = { value: 50, label: 'Neutral', fetchedAt: 0 };
 
     // Load persisted state if available
     this.wasRunning = true;
@@ -687,10 +688,15 @@ export class AutonomousTrader {
     }
 
     try {
-      const url = `https://data-api.binance.vision/api/v3/klines?symbol=${asset.symbol}&interval=5m&limit=60`;
-      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
-      if (res.ok) {
-        const klines = await res.json();
+      // Fetch 5m klines + 15m MTF klines + cached Fear & Greed in parallel
+      const [res5m, res15m, fearGreed] = await Promise.all([
+        fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${asset.symbol}&interval=5m&limit=60`, { signal: AbortSignal.timeout(8000) }),
+        fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${asset.symbol}&interval=15m&limit=35`, { signal: AbortSignal.timeout(8000) }).catch(() => null),
+        this.fetchFearAndGreed()
+      ]);
+
+      if (res5m.ok) {
+        const klines = await res5m.json();
         if (Array.isArray(klines) && klines.length >= 20) {
           const candles = klines.map(k => ({
             time: Math.floor(k[0] / 1000),
@@ -712,6 +718,37 @@ export class AutonomousTrader {
           let ema20 = closes[0];
           const k20 = 2 / (20 + 1);
           for (let i = 1; i < closes.length; i++) ema20 = closes[i] * k20 + ema20 * (1 - k20);
+
+          // Compute 15m Multi-Timeframe Macro Trend (claude-trading-skills / freqtrade MTF)
+          let macroTrend15m = 'NEUTRAL';
+          if (res15m && res15m.ok) {
+            try {
+              const k15 = await res15m.json();
+              if (Array.isArray(k15) && k15.length >= 20) {
+                const c15 = k15.map(k => parseFloat(k[4]));
+                let e9_15 = c15[0], e20_15 = c15[0];
+                for (let i = 1; i < c15.length; i++) {
+                  e9_15 = c15[i] * k9 + e9_15 * (1 - k9);
+                  e20_15 = c15[i] * k20 + e20_15 * (1 - k20);
+                }
+                if (e9_15 > e20_15 * 1.0005) macroTrend15m = 'BULLISH';
+                else if (e9_15 < e20_15 * 0.9995) macroTrend15m = 'BEARISH';
+              }
+            } catch (e) { /* ignore 15m parse error */ }
+          }
+
+          // Compute Session VWAP (tradingview-mcp / institutional fair value)
+          let pvSum = 0, volSum = 0;
+          for (const c of candles) {
+            const tp = (c.high + c.low + c.close) / 3;
+            pvSum += tp * c.volume;
+            volSum += c.volume;
+          }
+          const vwap = volSum > 0 ? Number((pvSum / volSum).toFixed(asset.decimals)) : Number(ema20.toFixed(asset.decimals));
+
+          // Compute Institutional Volume Ratio (ai-hedge-fund / backtrader)
+          const volSlice = candles.slice(-21, -1);
+          const avgVol20 = volSlice.length > 0 ? (volSlice.reduce((a, b) => a + b.volume, 0) / volSlice.length) : 1;
 
           // Compute RSI 14
           let gains = 0, losses = 0;
@@ -753,6 +790,7 @@ export class AutonomousTrader {
           const lastCandle = candles[candles.length - 1];
           const prevCandle = candles[candles.length - 2] || lastCandle;
           const refCandle = (lastCandle.high - lastCandle.low) >= currentClose * 0.00025 ? lastCandle : prevCandle;
+          const volumeRatio = avgVol20 > 0 ? Number((refCandle.volume / avgVol20).toFixed(2)) : 1.0;
 
           const range = Math.max(currentClose * 0.00001, refCandle.high - refCandle.low);
           const body = Math.abs(refCandle.close - refCandle.open);
@@ -828,6 +866,10 @@ export class AutonomousTrader {
             price: currentClose,
             ema9: Number(ema9.toFixed(asset.decimals)),
             ema20: Number(ema20.toFixed(asset.decimals)),
+            vwap,
+            volumeRatio,
+            macroTrend15m,
+            fearGreed,
             rsi,
             trend,
             atr,
@@ -864,6 +906,29 @@ export class AutonomousTrader {
       rsi: fallbackRsi,
       trend
     };
+  }
+
+  // Cached 15-minute Crypto Fear & Greed Index fetcher (ai-hedge-fund macro sentiment)
+  async fetchFearAndGreed() {
+    if (this.cachedFearGreed && Date.now() - this.cachedFearGreed.fetchedAt < 15 * 60 * 1000) {
+      return this.cachedFearGreed;
+    }
+    try {
+      const res = await fetch('https://api.alternative.me/fng/?limit=1', { signal: AbortSignal.timeout(2500) });
+      if (res.ok) {
+        const data = await res.json();
+        const item = data?.data?.[0];
+        if (item) {
+          this.cachedFearGreed = {
+            value: Number(item.value) || 50,
+            label: item.value_classification || 'Neutral',
+            fetchedAt: Date.now()
+          };
+          return this.cachedFearGreed;
+        }
+      }
+    } catch (e) { /* keep cached */ }
+    return this.cachedFearGreed || { value: 50, label: 'Neutral', fetchedAt: Date.now() };
   }
 
   // Record price tick for indicator calculation
@@ -1399,12 +1464,20 @@ export class AutonomousTrader {
 
     const hasRoomAbove = !struct.swingHigh || currentPrice < struct.swingHigh * 0.9985;
     const hasRoomBelow = !struct.swingLow || currentPrice > struct.swingLow * 1.0015;
+    const mtfAllowsBuy = struct.macroTrend15m !== 'BEARISH';
+    const mtfAllowsSell = struct.macroTrend15m !== 'BULLISH';
+    const hasVolume = (struct.volumeRatio ?? 1) >= 0.65;
+    const vwapAllowsBuy = !struct.vwap || currentPrice <= struct.vwap * 1.015;
+    const vwapAllowsSell = !struct.vwap || currentPrice >= struct.vwap * 0.985;
 
     if (
       trend === 'BULLISH' &&
       (ema9 >= ema20 + minSpread) &&
       currentPrice >= ema9 &&
       isBullishAction &&
+      mtfAllowsBuy &&
+      hasVolume &&
+      vwapAllowsBuy &&
       hasRoomAbove &&
       (rsi >= 45 && rsi <= 66)
     ) {
@@ -1423,6 +1496,9 @@ export class AutonomousTrader {
       (ema9 <= ema20 - minSpread) &&
       currentPrice <= ema9 &&
       isBearishAction &&
+      mtfAllowsSell &&
+      hasVolume &&
+      vwapAllowsSell &&
       hasRoomBelow &&
       (rsi <= 55 && rsi >= 38)
     ) {
@@ -1437,8 +1513,8 @@ export class AutonomousTrader {
     }
 
     if (!setupType) {
-      const neededAction = trend === 'BULLISH' ? '9/20 EMA Bounce or Bullish Pinbar' : '9/20 EMA Rejection or Shooting Star';
-      this.scannerStatus = `24/7 Crypto Radar: ${asset.symbol} @ ${currSym}${currentPrice.toLocaleString('en-US')} | ${trend === 'BEARISH' ? '🔴 DOWNTREND' : '🟢 UPTREND'} (9 EMA: ${currSym}${ema9} | 20 EMA: ${currSym}${ema20} | RSI: ${rsi}) | Hunting ${neededAction}.`;
+      const neededAction = trend === 'BULLISH' ? '9/20 EMA Bounce + 15m/VWAP Alignment' : '9/20 EMA Rejection + 15m/VWAP Alignment';
+      this.scannerStatus = `24/7 Crypto Radar: ${asset.symbol} @ ${currSym}${currentPrice.toLocaleString('en-US')} | 5m: ${trend} | 15m: ${struct.macroTrend15m || 'NEUTRAL'} | VWAP: ${currSym}${struct.vwap || ema20} | Vol: ${struct.volumeRatio || 1}x | F&G: ${struct.fearGreed?.value || 50} (${struct.fearGreed?.label || 'Neutral'}) | Hunting ${neededAction}.`;
 
       this.cycleCounter = (this.cycleCounter || 0) + 1;
       if (this.cycleCounter % 30 === 0 && this.geminiCaller) {
