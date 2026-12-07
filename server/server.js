@@ -514,37 +514,37 @@ app.post('/api/bot/force-trade', async (req, res) => {
   res.json(result);
 });
 
-// GET Real 5-Minute Nifty 50 Candlestick Data & EMA overlays (Yahoo Finance ^NSEI)
-app.get('/api/nifty/candles', async (req, res) => {
+// GET Real 5-Minute 24/7 Crypto Candlestick Data & EMA overlays (Binance Vision)
+const handleCryptoCandles = async (req, res) => {
   try {
-    const url = 'https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=5m&range=1d';
+    const assetKey = req.query.asset || autonomousBot.activeAssetKey || 'BTCUSDT';
+    const asset = autonomousBot.assets[assetKey] || autonomousBot.assets.BTCUSDT;
+    const symbol = asset?.symbol || 'BTCUSDT';
+    const url = `https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=5m&limit=80`;
     const response = await fetch(url, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
-      signal: AbortSignal.timeout(4000)
+      signal: AbortSignal.timeout(4500)
     });
     if (!response.ok) {
-      throw new Error(`Yahoo Finance responded with status ${response.status}`);
+      throw new Error(`Binance Vision responded with status ${response.status}`);
     }
-    const data = await response.json();
-    const result = data?.chart?.result?.[0];
-    const timestamps = result?.timestamp || [];
-    const quote = result?.indicators?.quote?.[0] || {};
-
+    const klines = await response.json();
     const candles = [];
-    for (let i = 0; i < timestamps.length; i++) {
-      const open = quote.open?.[i];
-      const high = quote.high?.[i];
-      const low = quote.low?.[i];
-      const close = quote.close?.[i];
-      const time = timestamps[i];
-      if (typeof open === 'number' && typeof high === 'number' && typeof low === 'number' && typeof close === 'number' && !isNaN(close)) {
-        candles.push({
-          time,
-          open: Number(open.toFixed(2)),
-          high: Number(high.toFixed(2)),
-          low: Number(low.toFixed(2)),
-          close: Number(close.toFixed(2))
-        });
+    if (Array.isArray(klines)) {
+      for (const k of klines) {
+        const time = Math.floor(Number(k[0]) / 1000);
+        const open = parseFloat(k[1]);
+        const high = parseFloat(k[2]);
+        const low = parseFloat(k[3]);
+        const close = parseFloat(k[4]);
+        if (!isNaN(open) && !isNaN(high) && !isNaN(low) && !isNaN(close)) {
+          candles.push({
+            time,
+            open: Number(open.toFixed(asset?.decimals ?? 2)),
+            high: Number(high.toFixed(asset?.decimals ?? 2)),
+            low: Number(low.toFixed(asset?.decimals ?? 2)),
+            close: Number(close.toFixed(asset?.decimals ?? 2))
+          });
+        }
       }
     }
 
@@ -552,12 +552,13 @@ app.get('/api/nifty/candles', async (req, res) => {
     const ema9 = [];
     const ema20 = [];
     if (candles.length > 0) {
+      const decimals = asset?.decimals ?? 2;
       const k9 = 2 / (9 + 1);
       let currEma9 = candles[0].close;
       ema9.push({ time: candles[0].time, value: currEma9 });
 
       for (let i = 1; i < candles.length; i++) {
-        currEma9 = Number((candles[i].close * k9 + currEma9 * (1 - k9)).toFixed(2));
+        currEma9 = Number((candles[i].close * k9 + currEma9 * (1 - k9)).toFixed(decimals));
         ema9.push({ time: candles[i].time, value: currEma9 });
       }
 
@@ -566,24 +567,28 @@ app.get('/api/nifty/candles', async (req, res) => {
       ema20.push({ time: candles[0].time, value: currEma20 });
 
       for (let i = 1; i < candles.length; i++) {
-        currEma20 = Number((candles[i].close * k20 + currEma20 * (1 - k20)).toFixed(2));
+        currEma20 = Number((candles[i].close * k20 + currEma20 * (1 - k20)).toFixed(decimals));
         ema20.push({ time: candles[i].time, value: currEma20 });
       }
     }
 
     res.json({
-      symbol: 'NSE:NIFTY',
-      name: 'Nifty 50 Index (NSE)',
+      symbol: asset?.tvSymbol || 'BINANCE:BTCUSDT',
+      name: asset?.name || 'Bitcoin (BTC/USDT)',
+      currency: asset?.currency || '$',
       candles,
       ema9,
       ema20,
-      currentPrice: candles.length > 0 ? candles[candles.length - 1].close : 25800.60
+      currentPrice: candles.length > 0 ? candles[candles.length - 1].close : autonomousBot.livePrice
     });
   } catch (err) {
-    console.warn('Nifty candles error:', err.message);
+    console.warn('Crypto candles error:', err.message);
     res.status(500).json({ error: err.message });
   }
-});
+};
+
+app.get('/api/crypto/candles', handleCryptoCandles);
+app.get('/api/nifty/candles', handleCryptoCandles);
 
 // ==========================================
 // AI EXPERIENCE & TRAINING BRAIN ENDPOINTS

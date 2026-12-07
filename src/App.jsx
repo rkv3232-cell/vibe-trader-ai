@@ -91,13 +91,17 @@ const compressImage = (base64Str, maxWidth = 1920, quality = 0.88) => {
   });
 };
 
-// Real-Time Nifty 50 Candlestick Chart (Powered by TradingView Lightweight Charts Engine)
-const NiftyLightweightChart = React.memo(({ livePrice = 25800.60, isRunning = true }) => {
+// Real-Time 24/7 Crypto Candlestick Chart (Powered by TradingView Lightweight Charts Engine)
+const NiftyLightweightChart = React.memo(({ livePrice = 95000, isRunning = true, activeAsset = null }) => {
   const chartContainerRef = useRef(null);
   const chartRef = useRef(null);
   const candleSeriesRef = useRef(null);
   const ema20SeriesRef = useRef(null);
   const ema9SeriesRef = useRef(null);
+  const symbol = activeAsset?.symbol || 'BTCUSDT';
+  const assetName = activeAsset?.name || 'Bitcoin (BTC/USDT)';
+  const currSym = activeAsset?.currency || '$';
+  const tvSymbol = activeAsset?.tvSymbol || 'BINANCE:BTCUSDT';
   const [legend, setLegend] = useState({
     open: livePrice,
     high: livePrice,
@@ -208,10 +212,10 @@ const NiftyLightweightChart = React.memo(({ livePrice = 25800.60, isRunning = tr
     const ro = new ResizeObserver(handleResize);
     ro.observe(chartContainerRef.current);
 
-    // Fetch live 5m candles from backend
+    // Fetch live 5m 24/7 Crypto candles from backend
     const fetchCandles = async () => {
       try {
-        const res = await fetch('/api/nifty/candles');
+        const res = await fetch(`/api/crypto/candles?asset=${encodeURIComponent(symbol)}`);
         if (res.ok) {
           const data = await res.json();
           if (Array.isArray(data.candles) && data.candles.length > 0) {
@@ -258,7 +262,7 @@ const NiftyLightweightChart = React.memo(({ livePrice = 25800.60, isRunning = tr
       chart.remove();
       chartRef.current = null;
     };
-  }, []);
+  }, [symbol]);
 
   return (
     <div className="w-full h-full relative flex flex-col bg-[#09090b] overflow-hidden select-none">
@@ -267,15 +271,15 @@ const NiftyLightweightChart = React.memo(({ livePrice = 25800.60, isRunning = tr
         <div className="flex items-center gap-2 flex-wrap">
           <div className="flex items-center gap-1.5 font-bold text-zinc-100">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            <span>🇮🇳 NIFTY 50</span>
+            <span>₿ {symbol} • 24/7</span>
           </div>
           <span className="px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 text-[10px]">5m</span>
           <span className="text-zinc-500">|</span>
           <div className="flex items-center gap-2 text-zinc-400 text-[10.5px]">
-            <span>O: <strong className="text-zinc-200">₹{legend.open?.toLocaleString('en-IN')}</strong></span>
-            <span>H: <strong className="text-zinc-200">₹{legend.high?.toLocaleString('en-IN')}</strong></span>
-            <span>L: <strong className="text-zinc-200">₹{legend.low?.toLocaleString('en-IN')}</strong></span>
-            <span>C: <strong className={legend.change >= 0 ? 'text-emerald-400' : 'text-rose-400'}>₹{legend.close?.toLocaleString('en-IN')}</strong></span>
+            <span>O: <strong className="text-zinc-200">{currSym}{legend.open?.toLocaleString('en-US')}</strong></span>
+            <span>H: <strong className="text-zinc-200">{currSym}{legend.high?.toLocaleString('en-US')}</strong></span>
+            <span>L: <strong className="text-zinc-200">{currSym}{legend.low?.toLocaleString('en-US')}</strong></span>
+            <span>C: <strong className={legend.change >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{currSym}{legend.close?.toLocaleString('en-US')}</strong></span>
             <span className={legend.change >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
               ({legend.change >= 0 ? `+${legend.change}` : legend.change} | {legend.changePct}%)
             </span>
@@ -284,13 +288,13 @@ const NiftyLightweightChart = React.memo(({ livePrice = 25800.60, isRunning = tr
 
         <div className="flex items-center gap-2.5">
           <span className="px-1.5 py-0.2 rounded bg-amber-950/60 border border-amber-500/40 text-amber-300 text-[10px] font-bold">
-            9 EMA: ₹{legend.ema9?.toLocaleString('en-IN')}
+            9 EMA: {currSym}{legend.ema9?.toLocaleString('en-US')}
           </span>
           <span className="px-1.5 py-0.2 rounded bg-cyan-950/60 border border-cyan-500/40 text-cyan-300 text-[10px] font-bold">
-            20 EMA: ₹{legend.ema20?.toLocaleString('en-IN')}
+            20 EMA: {currSym}{legend.ema20?.toLocaleString('en-US')}
           </span>
           <a
-            href="https://www.tradingview.com/chart/?symbol=NSE%3ANIFTY"
+            href={`https://www.tradingview.com/chart/?symbol=${encodeURIComponent(tvSymbol)}`}
             target="_blank"
             rel="noopener noreferrer"
             className="text-[10px] text-zinc-400 hover:text-emerald-400 flex items-center gap-1 transition underline cursor-pointer"
@@ -307,7 +311,7 @@ const NiftyLightweightChart = React.memo(({ livePrice = 25800.60, isRunning = tr
           <div className="absolute inset-0 flex items-center justify-center bg-black/70 z-20">
             <div className="flex items-center gap-2 text-emerald-400 font-mono text-xs">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
-              <span>Loading Nifty 50 5m Real Candles...</span>
+              <span>Loading {assetName} 5m Live Candles...</span>
             </div>
           </div>
         )}
@@ -2833,11 +2837,23 @@ export default function App() {
                   )}
                 </button>
 
-                {/* Dedicated Sole Market: Indian Benchmark Nifty 50 Index (NSE) */}
-                <div className="flex items-center gap-1.5 bg-zinc-800/90 border border-emerald-500/50 text-emerald-300 text-xs rounded-lg px-2.5 py-1.5 font-bold shadow-sm">
-                  <span>🇮🇳 Nifty 50 (NSE)</span>
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                </div>
+                {/* 24/7/365 Crypto Asset Selector (BTC, ETH, SOL) */}
+                <select
+                  value={botState?.activeAsset?.key || 'BTCUSDT'}
+                  onChange={(e) => handleSetBotAsset(e.target.value)}
+                  className="bg-zinc-800/90 border border-emerald-500/50 text-emerald-300 text-xs rounded-lg px-2.5 py-1.5 font-bold shadow-sm cursor-pointer focus:outline-none"
+                  title="Switch 24/7/365 Crypto Market"
+                >
+                  {(botState?.availableAssets || [
+                    { key: 'BTCUSDT', name: 'Bitcoin (BTC/USDT)' },
+                    { key: 'ETHUSDT', name: 'Ethereum (ETH/USDT)' },
+                    { key: 'SOLUSDT', name: 'Solana (SOL/USDT)' }
+                  ]).map(a => (
+                    <option key={a.key} value={a.key} className="bg-zinc-900 text-zinc-100">
+                      ₿ {a.name} (24/7)
+                    </option>
+                  ))}
+                </select>
 
                 {/* Start / Pause Autopilot Button */}
                 {!botState?.isRunning ? (
@@ -2935,14 +2951,14 @@ export default function App() {
               {/* Live Ticker Price */}
               <div className="p-2.5 rounded-xl bg-emerald-950/20 border border-emerald-500/30 flex flex-col justify-between col-span-2 sm:col-span-1">
                 <div className="flex items-center justify-between text-[10.5px] text-emerald-400 font-medium">
-                  <span>NSE Live Price</span>
+                  <span>24/7 Live Crypto</span>
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
                 </div>
                 <span className="text-base font-mono font-bold text-emerald-300">
-                  ₹{botState?.livePrice ? botState.livePrice.toLocaleString('en-IN') : '25,800.60'}
+                  {botState?.activeAsset?.currency || '$'}{botState?.livePrice ? botState.livePrice.toLocaleString('en-US') : '95,000.00'}
                 </span>
                 <span className="text-[10px] text-zinc-400 truncate">
-                  {botState?.activeAsset?.name || 'Nifty 50 Index (NSE)'}
+                  {botState?.activeAsset?.name || 'Bitcoin (BTC/USDT)'}
                 </span>
               </div>
             </div>
@@ -2977,17 +2993,17 @@ export default function App() {
                 )}
               </div>
 
-              {/* Dedicated Nifty 50 Quant Radar Strip */}
+              {/* Dedicated 24/7/365 Crypto Quant Radar Strip */}
               <div className="flex items-center gap-2 overflow-x-auto max-w-full text-[11px] font-mono">
                 <span className="text-[10px] text-zinc-500 font-sans uppercase font-bold mr-0.5">Asset:</span>
                 <div className="px-2.5 py-1 rounded-lg border border-emerald-500/50 bg-emerald-950/60 text-emerald-300 font-bold text-[11px] flex items-center gap-2 shadow-sm">
-                  <span>🇮🇳 NIFTY 50 (NSE)</span>
+                  <span>₿ {botState?.activeAsset?.symbol || 'BTCUSDT'}</span>
                   <span className="text-zinc-500">•</span>
-                  <span className="text-emerald-400 font-mono">₹{botState?.livePrice ? botState.livePrice.toLocaleString('en-IN') : '25,800.60'}</span>
+                  <span className="text-emerald-400 font-mono">{botState?.activeAsset?.currency || '$'}{botState?.livePrice ? botState.livePrice.toLocaleString('en-US') : '95,000.00'}</span>
                   <span className="text-zinc-500">•</span>
-                  <span className="text-cyan-300 font-normal">5m 20-EMA Model</span>
+                  <span className="text-cyan-300 font-normal">5m 9/20-EMA Model</span>
                   <span className="text-zinc-500">•</span>
-                  <span className="text-amber-300/80 font-normal">09:15-15:30 IST</span>
+                  <span className="text-emerald-300/90 font-normal">24/7/365 LIVE</span>
                 </div>
               </div>
             </div>
@@ -3058,9 +3074,9 @@ export default function App() {
               <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
                 {/* Left Side: Real-time Embedded TradingView Chart (7 Cols) */}
                 <div className="lg:col-span-7 h-full flex flex-col border-b lg:border-b-0 lg:border-r border-zinc-800 relative bg-black">
-                  {/* Real-time Nifty 50 5m Candlestick Chart with 9 & 20 EMA (TradingView Lightweight Engine) */}
+                  {/* Real-time 24/7 Crypto 5m Candlestick Chart with 9 & 20 EMA (TradingView Lightweight Engine) */}
                   <div className="w-full flex-1 relative bg-black overflow-hidden flex flex-col">
-                    <NiftyLightweightChart livePrice={botState?.livePrice} isRunning={botState?.isRunning} />
+                    <NiftyLightweightChart livePrice={botState?.livePrice} isRunning={botState?.isRunning} activeAsset={botState?.activeAsset} />
                   </div>
 
                   {/* Floating Chart Watermark */}
@@ -3068,7 +3084,7 @@ export default function App() {
                     {botState?.isRunning ? (
                       <>
                         <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-                        <span className="text-emerald-400">24/7 Nifty 50 AI Scanner Live</span>
+                        <span className="text-emerald-400">24/7/365 {botState?.activeAsset?.symbol || 'BTCUSDT'} AI Scanner Live</span>
                       </>
                     ) : (
                       <>

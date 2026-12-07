@@ -25,26 +25,54 @@ export class AutonomousTrader {
     this.intervalId = null;
     this.cycleSeconds = 6; // Evaluates live market every 6 seconds
 
-    // Exclusively dedicated to Indian Stock Market Benchmark: Nifty 50 Index (NSE)
+    // 24/7/365 Dedicated Crypto Markets (Binance Vision Live Spot & 5m Klines)
     this.assets = {
-      NIFTY50: {
-        key: 'NIFTY50',
-        name: 'Nifty 50 Index (NSE)',
-        symbol: 'NIFTY50',
-        tvSymbol: 'NSE:NIFTY',
-        yahooTicker: '^NSEI',
+      BTCUSDT: {
+        key: 'BTCUSDT',
+        name: 'Bitcoin (BTC/USDT)',
+        symbol: 'BTCUSDT',
+        tvSymbol: 'BINANCE:BTCUSDT',
+        coinbasePair: 'BTC-USD',
+        krakenPair: 'XXBTZUSD',
         decimals: 2,
-        minMove: 0.5,
-        type: 'STOCK_INDEX',
-        currency: '₹',
-        marketHours: '09:15-15:30',
-        lotSize: 25,
-        benchmark: 'NSE Nifty 50'
+        minMove: 1,
+        type: 'CRYPTO',
+        currency: '$',
+        marketHours: null, // 24/7/365 Non-Stop
+        benchmark: 'Binance BTC/USDT'
+      },
+      ETHUSDT: {
+        key: 'ETHUSDT',
+        name: 'Ethereum (ETH/USDT)',
+        symbol: 'ETHUSDT',
+        tvSymbol: 'BINANCE:ETHUSDT',
+        coinbasePair: 'ETH-USD',
+        krakenPair: 'XETHZUSD',
+        decimals: 2,
+        minMove: 0.1,
+        type: 'CRYPTO',
+        currency: '$',
+        marketHours: null, // 24/7/365 Non-Stop
+        benchmark: 'Binance ETH/USDT'
+      },
+      SOLUSDT: {
+        key: 'SOLUSDT',
+        name: 'Solana (SOL/USDT)',
+        symbol: 'SOLUSDT',
+        tvSymbol: 'BINANCE:SOLUSDT',
+        coinbasePair: 'SOL-USD',
+        krakenPair: 'SOLUSD',
+        decimals: 2,
+        minMove: 0.01,
+        type: 'CRYPTO',
+        currency: '$',
+        marketHours: null, // 24/7/365 Non-Stop
+        benchmark: 'Binance SOL/USDT'
       }
     };
 
-    this.activeAssetKey = 'NIFTY50';
-    this.livePrice = 25800.60;
+    this.activeAssetKey = 'BTCUSDT';
+    this.livePrice = 95000.00;
     this.priceHistory = [];
 
     // Virtual Wallet State (Initial Capital: ₹1,00,000 INR)
@@ -92,9 +120,11 @@ export class AutonomousTrader {
     // Indicator history for EMA / RSI calculations
     this.priceTicks = [];
 
-    // Dedicated Nifty 50 Institutional Radar
+    // 24/7/365 Crypto Institutional Radar
     this.marketRadar = {
-      NIFTY50: { key: 'NIFTY50', name: 'Nifty 50 (NSE)', symbol: 'NSE:NIFTY', price: 25800.60, currency: '₹' }
+      BTCUSDT: { key: 'BTCUSDT', name: 'Bitcoin', symbol: 'BTCUSDT', price: 95000.00, currency: '$' },
+      ETHUSDT: { key: 'ETHUSDT', name: 'Ethereum', symbol: 'ETHUSDT', price: 3400.00, currency: '$' },
+      SOLUSDT: { key: 'SOLUSDT', name: 'Solana', symbol: 'SOLUSDT', price: 210.00, currency: '$' }
     };
 
     // Daily Performance & Circuit Breaker Tracking (reset each day in Asia/Kolkata)
@@ -201,13 +231,13 @@ export class AutonomousTrader {
           this.riskRewardRatio = data.tradingMode === 'TURBO' ? 2.5 : 2.0;
         }
         if (data.activePosition !== undefined) {
-          if (data.activePosition && data.activePosition.assetKey !== 'NIFTY50') {
-            this.activePosition = null; // Clean purge of legacy non-Nifty position
+          if (data.activePosition && !this.assets[data.activePosition.assetKey]) {
+            this.activePosition = null; // Clean purge of legacy non-crypto position
           } else {
             this.activePosition = data.activePosition;
           }
         }
-        this.activeAssetKey = 'NIFTY50'; // Exclusively dedicated to Nifty 50 Index model
+        this.activeAssetKey = (data.activeAssetKey && this.assets[data.activeAssetKey]) ? data.activeAssetKey : 'BTCUSDT';
         if (Array.isArray(data.logs)) this.logs = data.logs.slice(-30);
         if (data.dailyStats) {
           this.dailyStats = { ...this.dailyStats, ...data.dailyStats };
@@ -653,12 +683,20 @@ export class AutonomousTrader {
     }
 
     try {
-      const url = `https://data-api.binance.vision/api/v3/klines?symbol=${asset.symbol}&interval=5m&limit=25`;
-      const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
+      const url = `https://data-api.binance.vision/api/v3/klines?symbol=${asset.symbol}&interval=5m&limit=60`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(4000) });
       if (res.ok) {
         const klines = await res.json();
-        if (Array.isArray(klines) && klines.length >= 15) {
-          const closes = klines.map(k => parseFloat(k[4]));
+        if (Array.isArray(klines) && klines.length >= 20) {
+          const candles = klines.map(k => ({
+            time: Math.floor(k[0] / 1000),
+            open: parseFloat(k[1]),
+            high: parseFloat(k[2]),
+            low: parseFloat(k[3]),
+            close: parseFloat(k[4]),
+            volume: parseFloat(k[5]) || 0
+          }));
+          const closes = candles.map(c => c.close);
           const currentClose = closes[closes.length - 1];
 
           // Compute 9 EMA (Fast institutional momentum)
@@ -686,13 +724,115 @@ export class AutonomousTrader {
             rsi = Number((100 - (100 / (1 + rs))).toFixed(1));
           }
 
+          // Compute 14-period ATR (Average True Range)
+          const trs = [];
+          for (let i = 1; i < candles.length; i++) {
+            const h = candles[i].high;
+            const l = candles[i].low;
+            const prevC = candles[i - 1].close;
+            trs.push(Math.max(h - l, Math.abs(h - prevC), Math.abs(l - prevC)));
+          }
+          const atrPeriod = Math.min(14, trs.length);
+          let atr = trs.slice(0, atrPeriod).reduce((a, b) => a + b, 0) / atrPeriod;
+          for (let i = atrPeriod; i < trs.length; i++) {
+            atr = (atr * (atrPeriod - 1) + trs[i]) / atrPeriod;
+          }
+          atr = Number((atr || currentClose * 0.002).toFixed(asset.decimals));
+
+          // Recent Swing High & Swing Low
+          const lookback = candles.slice(-12, -1);
+          const swingHigh = Math.max(...lookback.map(c => c.high));
+          const swingLow = Math.min(...lookback.map(c => c.low));
+
+          // Percentage-scaled Price Action & EMA Bounce Detection (works for BTC $95k, ETH $3.4k, SOL $210)
+          // Use last completed candle for confirmed pattern OR current active candle if strong
+          const lastCandle = candles[candles.length - 1];
+          const prevCandle = candles[candles.length - 2] || lastCandle;
+          const refCandle = (lastCandle.high - lastCandle.low) >= currentClose * 0.00025 ? lastCandle : prevCandle;
+
+          const range = Math.max(currentClose * 0.00001, refCandle.high - refCandle.low);
+          const body = Math.abs(refCandle.close - refCandle.open);
+          const upperWick = refCandle.high - Math.max(refCandle.open, refCandle.close);
+          const lowerWick = Math.min(refCandle.open, refCandle.close) - refCandle.low;
+
+          const minRange = Math.max(atr * 0.30, currentClose * 0.0002);
+          const ema9Tol = currentClose * 0.0008;  // 0.08% around 9 EMA
+          const ema20Tol = currentClose * 0.0012; // 0.12% around 20 EMA
+
+          // Bullish Setups
+          const isBullishHammer = (
+            range >= minRange &&
+            lowerWick >= 1.15 * body &&
+            lowerWick >= 0.30 * range &&
+            refCandle.low <= ema9 + ema9Tol &&
+            refCandle.close >= ema9 - ema9Tol * 0.5
+          );
+          const is9EMABounce = (
+            range >= minRange &&
+            refCandle.low <= ema9 + ema9Tol &&
+            refCandle.close > refCandle.open &&
+            (refCandle.close - refCandle.low) / range >= 0.50
+          );
+          const is20EMABounce = (
+            range >= minRange &&
+            refCandle.low <= ema20 + ema20Tol &&
+            refCandle.close >= ema20 &&
+            refCandle.close > refCandle.open
+          );
+          const isBullishEngulfing = (
+            range >= minRange &&
+            lastCandle.close > lastCandle.open &&
+            prevCandle.close < prevCandle.open &&
+            lastCandle.close >= prevCandle.open &&
+            lastCandle.low <= ema9 + ema9Tol
+          );
+
+          // Bearish Setups
+          const isShootingStar = (
+            range >= minRange &&
+            upperWick >= 1.15 * body &&
+            upperWick >= 0.30 * range &&
+            refCandle.high >= ema9 - ema9Tol &&
+            refCandle.close <= ema9 + ema9Tol * 0.5
+          );
+          const is9EMARejection = (
+            range >= minRange &&
+            refCandle.high >= ema9 - ema9Tol &&
+            refCandle.close < refCandle.open &&
+            (refCandle.high - refCandle.close) / range >= 0.50
+          );
+          const is20EMARejection = (
+            range >= minRange &&
+            refCandle.high >= ema20 - ema20Tol &&
+            refCandle.close <= ema20 &&
+            refCandle.close < refCandle.open
+          );
+          const isBearishEngulfing = (
+            range >= minRange &&
+            lastCandle.close < lastCandle.open &&
+            prevCandle.close > prevCandle.open &&
+            lastCandle.close <= prevCandle.open &&
+            lastCandle.high >= ema9 - ema9Tol
+          );
+
           const trend = ema9 >= ema20 ? 'BULLISH' : 'BEARISH';
           return {
             price: currentClose,
             ema9: Number(ema9.toFixed(asset.decimals)),
             ema20: Number(ema20.toFixed(asset.decimals)),
             rsi,
-            trend
+            trend,
+            atr,
+            swingHigh: Number(swingHigh.toFixed(asset.decimals)),
+            swingLow: Number(swingLow.toFixed(asset.decimals)),
+            isBullishHammer,
+            is9EMABounce,
+            is20EMABounce,
+            isBullishEngulfing,
+            isShootingStar,
+            is9EMARejection,
+            is20EMARejection,
+            isBearishEngulfing
           };
         }
       }
@@ -1178,26 +1318,21 @@ export class AutonomousTrader {
     return true;
   }
 
-  // Scan Market & Look for Symmetrical Institutional Setups on Nifty 50 (Equal 50/50 BUY & SELL)
+  // Scan Market & Look for Symmetrical Institutional Setups on 24/7/365 Crypto (BTC, ETH, SOL)
   async scanAndEvaluateMarket(currentPrice) {
-    const asset = this.assets[this.activeAssetKey] || this.assets.NIFTY50;
+    const asset = this.assets[this.activeAssetKey] || this.assets.BTCUSDT;
+    const currSym = asset.currency || '$';
 
-    // Market session check for NSE Nifty 50 (9:15 AM to 3:30 PM IST Mon-Fri)
-    if (!this.isMarketInSession(this.activeAssetKey)) {
-      this.scannerStatus = `🟡 NSE Nifty 50 Session Closed (Opens 9:15 AM - 3:30 PM IST Mon-Fri). Radar analyzing historical 5m candles & awaiting market bell.`;
-      return;
-    }
-
-    // 0. Cooldown Gate: Minimum 15 minutes between trades (prevents rapid churn & revenge trading)
+    // 0. Cooldown Gate: Minimum 3 minutes between trades (prevents rapid churn while staying active 24/7)
     const timeSinceLastTrade = Date.now() - (this.lastTradeClosedTime || 0);
-    const minCooldownMs = 15 * 60 * 1000;
+    const minCooldownMs = 3 * 60 * 1000;
     if (this.lastTradeClosedTime && timeSinceLastTrade < minCooldownMs) {
       const remainingMins = Math.ceil((minCooldownMs - timeSinceLastTrade) / 60000);
-      this.scannerStatus = `⏱️ Post-Trade Cooldown Active: Waiting ${remainingMins}m for market structure to settle.`;
+      this.scannerStatus = `⏱️ Post-Trade Cooldown Active: Waiting ${remainingMins}m for 24/7 ${asset.symbol} structure to reset.`;
       return;
     }
 
-    // 0.1 Consecutive Loss Circuit Breaker: 2 consecutive losses = 2-hour trading freeze
+    // 0.1 Consecutive Loss Circuit Breaker: 2 consecutive losses = 1-hour anti-chop freeze
     if (this.consecutiveLossCooldownUntil && Date.now() < this.consecutiveLossCooldownUntil) {
       const remainingMins = Math.ceil((this.consecutiveLossCooldownUntil - Date.now()) / 60000);
       this.scannerStatus = `🛑 Anti-Chop Freeze Active (2 consecutive losses): Paused for ${remainingMins}m to protect capital.`;
@@ -1213,8 +1348,8 @@ export class AutonomousTrader {
       return;
     }
 
-    // 2. Max Daily Trades Limit (10 quality disciplined trades in Disciplined, 25 in Turbo Mode)
-    const maxTradesAllowed = this.tradingMode === 'TURBO' ? 25 : 10;
+    // 2. Max Daily Trades Limit (15 quality disciplined trades in Disciplined, 25 in Turbo Mode)
+    const maxTradesAllowed = this.tradingMode === 'TURBO' ? 25 : 15;
     if (this.dailyStats.tradesCount >= maxTradesAllowed) {
       this.scannerStatus = `🛡️ Max ${maxTradesAllowed} trades reached for today. Sitting on hands to prevent overtrading.`;
       if (Math.random() < 0.08) {
@@ -1223,19 +1358,20 @@ export class AutonomousTrader {
       return;
     }
 
-    // 3. Fetch real 5-minute candlestick market structure for Nifty 50 from Yahoo Finance (^NSEI)
+    // 3. Fetch real 5-minute candlestick market structure from Binance Vision 24/7
     const struct = await this.fetchMarketStructure(this.activeAssetKey);
     const ema9 = struct.ema9;
     const ema20 = struct.ema20;
     const rsi = struct.rsi;
     const trend = struct.trend; // 'BULLISH' or 'BEARISH'
-    const atr = struct.atr || 25.0;
+    const atr = struct.atr || (currentPrice * 0.0025);
     const emaSpread = Math.abs(ema9 - ema20);
-    const minSpread = 6.0;
+    const emaSpreadPct = currentPrice > 0 ? (emaSpread / currentPrice) * 100 : 0;
+    const minSpread = currentPrice * 0.0002; // 0.02% minimum spread to confirm trending regime
 
-    // 3.1 Sideways / Chop Filter: Minimum 6.0 points separation on Nifty 50 to confirm a real trending regime!
+    // 3.1 Sideways / Chop Filter
     if (emaSpread < minSpread) {
-      this.scannerStatus = `⚠️ Dead Zone Chop: 9 EMA & 20 EMA are compressed (Δ ₹${emaSpread.toFixed(1)} < ₹${minSpread} pts). Bot is sitting on hands to prevent whipsaw (Zero Guesswork).`;
+      this.scannerStatus = `⚠️ Dead Zone Chop on ${asset.symbol}: 9 & 20 EMA compressed (Δ ${emaSpreadPct.toFixed(3)}% < 0.020%). Sitting on hands 24/7.`;
       return;
     }
 
@@ -1243,19 +1379,15 @@ export class AutonomousTrader {
     const isBullishAction = struct.isBullishHammer || struct.is9EMABounce || struct.is20EMABounce || struct.isBullishEngulfing;
     const isBearishAction = struct.isShootingStar || struct.is9EMARejection || struct.is20EMARejection || struct.isBearishEngulfing;
 
-    // Symmetrical High-Probability Trend Setups (Dual Zone 9 EMA & 20 EMA)
+    // Symmetrical High-Probability Trend Setups (100% Deterministic 24/7 Crypto Quant)
     let setupType = null;
     let patternName = null;
 
-    // Symmetrical BUY / LONG Candidate:
-    // 1. Confirmed Uptrend: 9 EMA >= 20 EMA + 6.0 pts
-    // 2. Candlestick Price Action: 9 EMA bounce/pinbar OR 20 EMA pullback bounce OR Engulfing
-    // 3. RSI in sweet spot: 45 to 76 (healthy momentum, not oversold)
     if (
       trend === 'BULLISH' &&
       (ema9 >= ema20 + minSpread) &&
       isBullishAction &&
-      (rsi >= 45 && rsi <= 76)
+      (rsi >= 42 && rsi <= 78)
     ) {
       setupType = 'BUY';
       patternName = struct.isBullishHammer
@@ -1267,15 +1399,11 @@ export class AutonomousTrader {
         : 'Bullish Engulfing at 9 EMA';
     }
 
-    // Symmetrical SELL / SHORT Candidate:
-    // 1. Confirmed Downtrend: 9 EMA <= 20 EMA - 6.0 pts
-    // 2. Candlestick Price Action: 9 EMA rejection/shooting star OR 20 EMA resistance rejection OR Engulfing
-    // 3. RSI in sweet spot: 24 to 55 (healthy momentum, not overbought)
     if (
       trend === 'BEARISH' &&
       (ema9 <= ema20 - minSpread) &&
       isBearishAction &&
-      (rsi <= 55 && rsi >= 24)
+      (rsi <= 58 && rsi >= 22)
     ) {
       setupType = 'SELL';
       patternName = struct.isShootingStar
@@ -1288,10 +1416,9 @@ export class AutonomousTrader {
     }
 
     if (!setupType) {
-      const neededAction = trend === 'BULLISH' ? '9/20 EMA Pullback Bounce or Pinbar' : '9/20 EMA Resistance Rejection or Shooting Star';
-      this.scannerStatus = `Radar Active: Watching ${asset.name} @ ₹${currentPrice} | Trend: ${trend === 'BEARISH' ? '🔴 DOWNTREND' : '🟢 UPTREND'} (9 EMA: ₹${ema9} | 20 EMA: ₹${ema20} | Spread: ₹${emaSpread.toFixed(1)} pts | RSI: ${rsi}) | Awaiting ${neededAction}. Zero Guesswork / Pure Price Action.`;
+      const neededAction = trend === 'BULLISH' ? '9/20 EMA Bounce or Bullish Pinbar' : '9/20 EMA Rejection or Shooting Star';
+      this.scannerStatus = `24/7 Crypto Radar: ${asset.symbol} @ ${currSym}${currentPrice.toLocaleString('en-US')} | ${trend === 'BEARISH' ? '🔴 DOWNTREND' : '🟢 UPTREND'} (9 EMA: ${currSym}${ema9} | 20 EMA: ${currSym}${ema20} | RSI: ${rsi}) | Hunting ${neededAction}.`;
 
-      // Periodic Continuous AI Market Structure Study (~every 3-4 minutes)
       this.cycleCounter = (this.cycleCounter || 0) + 1;
       if (this.cycleCounter % 30 === 0 && this.geminiCaller) {
         this.runMarketStudy(asset, currentPrice, ema20, rsi);
@@ -1299,21 +1426,19 @@ export class AutonomousTrader {
       return;
     }
 
-    // Periodic Continuous AI Market Structure Study (~every 3-4 minutes)
+    // Periodic Continuous AI Market Structure Study
     this.cycleCounter = (this.cycleCounter || 0) + 1;
     if (this.cycleCounter % 30 === 0 && this.geminiCaller) {
       this.runMarketStudy(asset, currentPrice, ema20, rsi);
     }
 
-    // Human thought logs
     if (Math.random() < 0.28) {
-      this.addLog('MIND', `Confirmed setup on ${asset.name} at ₹${currentPrice}: ${patternName}. Trend: ${trend} | Spread: ₹${emaSpread.toFixed(1)} pts | RSI: ${rsi}.`);
+      this.addLog('MIND', `Confirmed setup on ${asset.symbol} at ${currSym}${currentPrice}: ${patternName}. Trend: ${trend} | Spread: ${emaSpreadPct.toFixed(3)}% | RSI: ${rsi}.`);
     }
 
     if (setupType) {
       const type = setupType;
 
-      // Experience Check: Verify candidate setup against permanently learned rules
       const ruleCheck = traderMemory.checkSetupAgainstRules({
         type,
         rsi,
@@ -1336,20 +1461,23 @@ export class AutonomousTrader {
   }
 
   // Execute a standardized virtual trade order (Used both autonomously & on instant manual trigger)
-  executeTradeOrder(type, currentPrice, ema9, ema20, rsi, trend, atr = 25.0, patternName = null, isForced = false) {
-    const asset = this.assets[this.activeAssetKey] || this.assets.NIFTY50;
+  executeTradeOrder(type, currentPrice, ema9, ema20, rsi, trend, atr = 0, patternName = null, isForced = false) {
+    const asset = this.assets[this.activeAssetKey] || this.assets.BTCUSDT;
+    const currSym = asset.currency || '$';
     const riskAmount = Number((this.wallet.balance * this.riskPerTradePct).toFixed(2));
 
-    // Realistic Conservative Slippage (2.0 to 4.0 points on Nifty 50 market order execution)
-    const slippagePoints = Number((2.0 + Math.random() * 2.0).toFixed(2));
+    // Realistic Conservative Crypto Slippage (~0.01% to 0.02% on Binance Spot/Perp)
+    const slippagePoints = Number((currentPrice * (0.0001 + Math.random() * 0.0001)).toFixed(asset.decimals));
     const executedPrice = type === 'BUY'
       ? Number((currentPrice + slippagePoints).toFixed(asset.decimals))
       : Number((currentPrice - slippagePoints).toFixed(asset.decimals));
 
-    // Dynamic Volatility ATR(14) Stop Distance for Nifty 50:
-    // Clamped between 28.0 and 55.0 points to absorb normal 5m noise while preventing bloated risk
-    const stopDistance = Number(Math.max(28.0, Math.min(55.0, (atr || 25.0) * 1.5)).toFixed(asset.decimals));
-    const pointValue = Number((riskAmount / stopDistance).toFixed(4));
+    // Dynamic Volatility ATR(14) Stop Distance scaled to Crypto price (0.25% to 1.50% of asset price)
+    const minStop = currentPrice * 0.0025;
+    const maxStop = currentPrice * 0.015;
+    const rawAtrStop = (atr && atr > 0) ? atr * 1.5 : (currentPrice * 0.004);
+    const stopDistance = Number(Math.max(minStop, Math.min(maxStop, rawAtrStop)).toFixed(asset.decimals));
+    const pointValue = Number((riskAmount / stopDistance).toFixed(6));
     const targetDistance = Number((stopDistance * this.riskRewardRatio).toFixed(asset.decimals));
 
     const stopLoss = type === 'BUY'
@@ -1361,7 +1489,7 @@ export class AutonomousTrader {
       : Number((executedPrice - targetDistance).toFixed(asset.decimals));
 
     // Idempotency Key to prevent duplicate order submission
-    const idempotencyKey = `idemp_${Date.now()}_nifty_${Math.floor(Math.random() * 10000)}`;
+    const idempotencyKey = `idemp_${Date.now()}_${asset.symbol}_${Math.floor(Math.random() * 10000)}`;
 
     // Order State Machine: CREATED -> VALIDATED -> SUBMITTED -> FILLED
     const orderPipeline = ['CREATED', 'VALIDATED', 'SUBMITTED', 'FILLED'];
@@ -1376,10 +1504,10 @@ export class AutonomousTrader {
       confluences.push(patternName);
     } else if (type === 'BUY' && executedPrice >= (ema20 || executedPrice) * 0.998) {
       if (!isForced) confluenceScore += 25;
-      confluences.push('20 EMA Uptrend Support (Nifty 50)');
+      confluences.push(`20 EMA Uptrend Support (${asset.symbol})`);
     } else if (type === 'SELL' && executedPrice <= (ema20 || executedPrice) * 1.002) {
       if (!isForced) confluenceScore += 25;
-      confluences.push('20 EMA Downtrend Resistance (Nifty 50)');
+      confluences.push(`20 EMA Downtrend Resistance (${asset.symbol})`);
     } else {
       if (!isForced) confluenceScore += 18;
       confluences.push(`${type === 'BUY' ? 'Bullish' : 'Bearish'} Momentum Continuation`);
@@ -1387,9 +1515,9 @@ export class AutonomousTrader {
 
     // 2. Trend & 9/20 EMA Spread Confirmation (+25 pts)
     const emaSpread = Math.abs((ema9 || 0) - (ema20 || 0));
-    if (emaSpread >= 8.0) {
+    if (emaSpread >= currentPrice * 0.0002) {
       if (!isForced) confluenceScore += 25;
-      confluences.push(`Trending 9/20 EMA Spread (Δ ₹${emaSpread.toFixed(1)} pts)`);
+      confluences.push(`Trending 9/20 EMA Spread (${((emaSpread / currentPrice) * 100).toFixed(2)}%)`);
     } else {
       if (!isForced) confluenceScore += 18;
       confluences.push(`EMA Trend Flow (${trend || 'CONFIRMED'})`);
@@ -1397,7 +1525,7 @@ export class AutonomousTrader {
 
     // 3. Volatility ATR(14) Risk Buffer (+20 pts)
     if (!isForced) confluenceScore += 20;
-    confluences.push(`ATR(14) Risk Buffer (SL: ${stopDistance} pts, Target: ${targetDistance} pts)`);
+    confluences.push(`ATR(14) Risk Buffer (SL: ${currSym}${stopDistance}, Target: ${currSym}${targetDistance})`);
 
     // 4. Learned Rules Clearance (+20 pts)
     if (!isForced) confluenceScore += 20;
@@ -1414,9 +1542,10 @@ export class AutonomousTrader {
       idempotencyKey,
       orderState: 'FILLED',
       orderPipeline,
-      assetKey: 'NIFTY50',
+      assetKey: asset.key,
       symbol: asset.symbol,
       assetName: asset.name,
+      currency: currSym,
       type,
       entryPrice: executedPrice,
       marketPrice: currentPrice,
@@ -1684,26 +1813,29 @@ Write 1 brief insight (Hinglish/English, under 20 words) analyzing current insti
     return debateResult;
   }
 
-  // 3. polakowo/vectorbt: Fast Vectorized Backtest on 5m Nifty Candles
+  // 3. polakowo/vectorbt: Fast Vectorized Backtest on 5m Crypto Candles (Binance Vision)
   async runVectorBtSimulation(barsCount = 76) {
     const startTime = Date.now();
+    const asset = this.assets[this.activeAssetKey] || this.assets.BTCUSDT;
     let closes = [];
     try {
-      const url = `https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=5m&range=1d`;
-      const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(3500) });
+      const url = `https://data-api.binance.vision/api/v3/klines?symbol=${asset.symbol}&interval=5m&limit=${Math.min(120, Math.max(60, barsCount))}`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(4000) });
       if (res.ok) {
-        const data = await res.json();
-        closes = data?.chart?.result?.[0]?.indicators?.quote?.[0]?.close?.filter(x => typeof x === 'number' && !isNaN(x)) || [];
+        const klines = await res.json();
+        if (Array.isArray(klines)) {
+          closes = klines.map(k => parseFloat(k[4])).filter(x => !isNaN(x));
+        }
       }
     } catch (e) {
       // Fallback
     }
 
     if (closes.length < 20) {
-      let p = this.livePrice || 25800;
+      let p = this.livePrice || 95000;
       closes = [p];
       for (let i = 1; i < barsCount; i++) {
-        p += (Math.random() - 0.49) * 12;
+        p += (Math.random() - 0.49) * (p * 0.001);
         closes.push(Number(p.toFixed(2)));
       }
     }
@@ -1796,10 +1928,10 @@ Write 1 brief insight (Hinglish/English, under 20 words) analyzing current insti
       isRunning: this.isRunning,
       activeAsset: {
         key: this.activeAssetKey,
-        name: asset?.name || 'Nifty 50 Index (NSE)',
-        symbol: asset?.symbol || 'NIFTY50',
-        tvSymbol: asset?.tvSymbol || 'NSE:NIFTY',
-        currency: '₹'
+        name: asset?.name || 'Bitcoin (BTC/USDT)',
+        symbol: asset?.symbol || 'BTCUSDT',
+        tvSymbol: asset?.tvSymbol || 'BINANCE:BTCUSDT',
+        currency: asset?.currency || '$'
       },
       availableAssets: Object.entries(this.assets).map(([key, val]) => ({
         key,
