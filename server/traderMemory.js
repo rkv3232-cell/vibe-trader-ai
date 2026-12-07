@@ -7,6 +7,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { pullCloudSnapshot, pushCloudSnapshot } from './cloudSync.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -161,9 +162,63 @@ export class TraderMemory {
         updatedAt: new Date().toISOString()
       };
       fs.writeFileSync(MEMORY_FILE, JSON.stringify(data, null, 2));
+      if (!this._syncTimer) {
+        this._syncTimer = setTimeout(() => {
+          this._syncTimer = null;
+          pushCloudSnapshot('experience_memory', this._buildPersistData()).catch(() => {});
+        }, 1200);
+      }
     } catch (err) {
       console.warn('Could not save experience memory file:', err.message);
     }
+  }
+
+  _buildPersistData() {
+    return {
+      xp: this.xp,
+      level: this.level,
+      levelTitle: this.levelTitle,
+      winStreak: this.winStreak,
+      bestStreak: this.bestStreak,
+      totalLessonsLearned: this.learnedRules.length,
+      learnedRules: this.learnedRules,
+      postMortemArchive: this.postMortemArchive.slice(0, 40),
+      coachHistory: this.coachHistory.slice(0, 25),
+      recentMemoryEvents: this.recentMemoryEvents.slice(0, 25),
+      updatedAt: new Date().toISOString()
+    };
+  }
+
+  async hydrateFromCloud() {
+    try {
+      const cloud = await pullCloudSnapshot('experience_memory');
+      if (!cloud || typeof cloud !== 'object') return false;
+      const cloudXP = Number(cloud.xp || 0);
+      const cloudRules = Array.isArray(cloud.learnedRules) ? cloud.learnedRules.length : 0;
+      const cloudPM = Array.isArray(cloud.postMortemArchive) ? cloud.postMortemArchive.length : 0;
+      const shouldRestore = cloudXP > this.xp || cloudRules > this.learnedRules.length || cloudPM > this.postMortemArchive.length;
+      if (shouldRestore) {
+        if (typeof cloud.xp === 'number') this.xp = cloud.xp;
+        if (Array.isArray(cloud.learnedRules) && cloud.learnedRules.length > 0) this.learnedRules = cloud.learnedRules;
+        if (Array.isArray(cloud.postMortemArchive)) this.postMortemArchive = cloud.postMortemArchive;
+        if (Array.isArray(cloud.coachHistory)) this.coachHistory = cloud.coachHistory;
+        if (typeof cloud.winStreak === 'number') this.winStreak = cloud.winStreak;
+        if (typeof cloud.bestStreak === 'number') this.bestStreak = cloud.bestStreak;
+        if (Array.isArray(cloud.recentMemoryEvents)) this.recentMemoryEvents = cloud.recentMemoryEvents;
+        this.totalLessonsLearned = this.learnedRules.length;
+        this.updateLevel();
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+        fs.writeFileSync(MEMORY_FILE, JSON.stringify(this._buildPersistData(), null, 2));
+        console.log(`☁️ [TraderMemory] Restored from Cloud: XP=${this.xp} (${this.levelTitle}), Rules=${this.learnedRules.length}`);
+        return true;
+      } else {
+        // Push local snapshot up if local is ahead
+        pushCloudSnapshot('experience_memory', this._buildPersistData()).catch(() => {});
+      }
+    } catch (e) {
+      console.warn('Cloud memory hydration skipped:', e.message);
+    }
+    return false;
   }
 
   // Calculate Trader Quant Level based on XP
@@ -430,9 +485,9 @@ Only return valid JSON.`;
         };
       }
 
-      // Check Overtrading: Max trades limit (In Turbo mode, allow up to 20 trades for aggressive learning)
+      // Check Overtrading: Allow continuous 24/7 crypto skill learning (24 trades Disciplined, 45 Turbo)
       if ((text.includes('quality over quantity') || text.includes('max 3-4') || text.includes('overtrading'))) {
-        const tradeCap = tradingMode === 'TURBO' ? 20 : 4;
+        const tradeCap = tradingMode === 'TURBO' ? 45 : 24;
         if (dailyTradesCount >= tradeCap) {
           ruleObj.enforcedCount = (ruleObj.enforcedCount || 0) + 1;
           this.saveMemory();

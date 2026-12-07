@@ -8,6 +8,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { traderMemory } from './traderMemory.js';
+import { pullCloudSnapshot, pushCloudSnapshot, pushJournalTrade } from './cloudSync.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -259,8 +260,8 @@ export class AutonomousTrader {
     }
   }
 
-  // Persist state to disk
-  saveState() {
+  // Persist state to disk + sync to Firebase Firestore / Railway Cloud
+  saveState(immediateCloud = false) {
     try {
       const stateToSave = {
         isRunning: this.isRunning,
@@ -276,9 +277,64 @@ export class AutonomousTrader {
         updatedAt: new Date().toISOString()
       };
       fs.writeFileSync(STATE_FILE, JSON.stringify(stateToSave, null, 2));
+      if (immediateCloud) {
+        if (this._cloudSyncTimer) { clearTimeout(this._cloudSyncTimer); this._cloudSyncTimer = null; }
+        pushCloudSnapshot('bot_state', stateToSave).catch(() => {});
+      } else if (!this._cloudSyncTimer) {
+        this._cloudSyncTimer = setTimeout(() => {
+          this._cloudSyncTimer = null;
+          pushCloudSnapshot('bot_state', stateToSave).catch(() => {});
+        }, 2500);
+      }
     } catch (e) {
       console.warn('Could not save bot state to disk:', e.message);
     }
+  }
+
+  async hydrateFromCloud() {
+    try {
+      const cloud = await pullCloudSnapshot('bot_state');
+      if (!cloud || typeof cloud !== 'object') return false;
+      const cloudTrades = Number(cloud?.wallet?.totalTrades || 0);
+      const cloudHistLen = Array.isArray(cloud.tradeHistory) ? cloud.tradeHistory.length : 0;
+      const shouldRestore = cloudTrades > this.wallet.totalTrades || cloudHistLen > this.tradeHistory.length;
+      if (shouldRestore) {
+        if (Array.isArray(cloud.tradeHistory)) {
+          this.tradeHistory = cloud.tradeHistory.filter(t => Math.abs(t.pnl || 0) < 25000);
+        }
+        if (cloud.wallet) this.wallet = { ...this.wallet, ...cloud.wallet };
+        if (cloud.activePosition && this.assets[cloud.activePosition.assetKey]) {
+          this.activePosition = cloud.activePosition;
+        }
+        if (cloud.activeAssetKey && this.assets[cloud.activeAssetKey]) {
+          this.activeAssetKey = cloud.activeAssetKey;
+        }
+        if (cloud.dailyStats) {
+          this.dailyStats = { ...this.dailyStats, ...cloud.dailyStats };
+          this.checkDayRollover();
+        }
+        if (Array.isArray(cloud.logs)) this.logs = cloud.logs.slice(-30);
+        this.updateWalletEquity();
+        fs.writeFileSync(STATE_FILE, JSON.stringify({ ...cloud, updatedAt: new Date().toISOString() }, null, 2));
+        this.addLog('CLOUD_SYNC', `☁️ Restored ${this.wallet.totalTrades} trades & ₹${this.wallet.balance} equity from Cloud Firestore/Railway.`);
+        return true;
+      } else if (this.wallet.totalTrades > 0) {
+        pushCloudSnapshot('bot_state', {
+          isRunning: this.isRunning,
+          tradingMode: this.tradingMode,
+          wallet: this.wallet,
+          activePosition: this.activePosition,
+          tradeHistory: this.tradeHistory.slice(-50),
+          activeAssetKey: this.activeAssetKey,
+          dailyStats: this.dailyStats,
+          logs: this.logs.slice(-40),
+          updatedAt: new Date().toISOString()
+        }).catch(() => {});
+      }
+    } catch (e) {
+      console.warn('Cloud bot state hydration skipped:', e.message);
+    }
+    return false;
   }
 
   // Switch Trading Engine Mode ('DISCIPLINED' vs 'TURBO')
@@ -1265,16 +1321,14 @@ export class AutonomousTrader {
       this.dailyStats.winCount += 1;
       this.consecutiveLosses = 0; // Reset consecutive loss streak
     } else {
-      // Track consecutive losses
+      // Track consecutive losses -> 30-min anti-chop breather instead of halting 24/7 learning
       this.consecutiveLosses = (this.consecutiveLosses || 0) + 1;
       if (this.consecutiveLosses >= 2) {
-        // Freeze trading for 2 hours (120 minutes)
-        this.consecutiveLossCooldownUntil = Date.now() + (120 * 60 * 1000);
-        this.addLog('CIRCUIT_BREAKER', `🛑 2 Consecutive Losses Hit! Anti-Chop Protection activated: Trading frozen for 2 hours to avoid whipsaw.`);
+        this.consecutiveLossCooldownUntil = Date.now() + (30 * 60 * 1000);
+        this.addLog('CIRCUIT_BREAKER', `🛑 2 Consecutive Losses Hit! Anti-Chop Pause: Trading paused for 30m before resuming 24/7 learning.`);
       }
 
-      // Only full stop losses (or heavy losses >= 70% of risk) count toward the daily circuit breaker
-      const maxLossCount = this.tradingMode === 'TURBO' ? 3 : 2;
+      const maxLossCount = this.tradingMode === 'TURBO' ? 8 : 6;
       const heavyLossThreshold = (this.wallet.balance * this.riskPerTradePct * 0.7) || 800;
       if (reason === 'STOP_LOSS_HIT' || Math.abs(finalPnL) >= heavyLossThreshold) {
         this.dailyStats.lossCount += 1;
@@ -1346,9 +1400,9 @@ export class AutonomousTrader {
         this.addLog('LOSS', `🛑 Stop Loss Hit at ${exitPrice}. Loss strictly capped at ₹${Math.abs(finalPnL)}. Capital safe.`);
       }
 
-      if (this.dailyStats.lossCount >= 2) {
-        this.addLog('CIRCUIT_BREAKER', `🛑 DAILY CIRCUIT BREAKER ACTIVATED: 2 Stop Losses hit today (-₹2,000 max risk). Trading halted until next day to protect capital.`);
-        this.latestAnnouncement = `Raj bhai, aaj 2 stop loss hit ho gaye hain. Circuit breaker activate ho gaya hai taaki hamara capital 100% safe rahe. Aaj ab aur trades nahi lenge.`;
+      if (this.dailyStats.lossCount >= (this.tradingMode === 'TURBO' ? 8 : 6)) {
+        this.addLog('CIRCUIT_BREAKER', `🛑 DAILY CIRCUIT BREAKER ACTIVATED: Max daily losses reached. Trading halted until next day IST.`);
+        this.latestAnnouncement = `Raj bhai, aaj daily risk limit hit ho gayi hai. Circuit breaker activate hai taaki capital safe rahe.`;
       } else if (reason !== 'EARLY_MOMENTUM_CUT') {
         this.latestAnnouncement = `Raj bhai, ${pos.assetName} mein stop loss trigger hua hai. Hamara risk strictly ₹${Math.abs(finalPnL)} par control raha. Discipline se agla setup dekhenge.`;
       }
@@ -1356,7 +1410,8 @@ export class AutonomousTrader {
 
     this.activePosition = null;
     this.updateWalletEquity();
-    this.saveState();
+    this.saveState(true);
+    pushJournalTrade(closedTrade).catch(() => {});
 
     // Trigger AI Self-Reflection & Experience Memorization
     try {
@@ -1411,30 +1466,53 @@ export class AutonomousTrader {
       return;
     }
 
-    // 0.1 Consecutive Loss Circuit Breaker: 2 consecutive losses = 1-hour anti-chop freeze
-    if (this.consecutiveLossCooldownUntil && Date.now() < this.consecutiveLossCooldownUntil) {
-      const remainingMins = Math.ceil((this.consecutiveLossCooldownUntil - Date.now()) / 60000);
-      this.scannerStatus = `🛑 Anti-Chop Freeze Active (2 consecutive losses): Paused for ${remainingMins}m to protect capital.`;
-      return;
+    // 0.1 Consecutive Loss Anti-Chop Pause (resets cleanly after 30m)
+    if (this.consecutiveLossCooldownUntil) {
+      if (Date.now() < this.consecutiveLossCooldownUntil) {
+        const remainingMins = Math.ceil((this.consecutiveLossCooldownUntil - Date.now()) / 60000);
+        this.scannerStatus = `🛑 Anti-Chop Pause Active (2 consecutive losses): Resuming in ${remainingMins}m.`;
+        return;
+      }
+      this.consecutiveLosses = 0;
+      this.consecutiveLossCooldownUntil = 0;
+      this.addLog('SYSTEM', '🔄 30-min Anti-Chop Pause ended -> Resuming 24/7 skill scanning.');
     }
 
-    // 1. Daily Circuit Breaker Check (Strict Risk Shield: 2 losses = halt for the day)
-    if (this.dailyStats.lossCount >= 2) {
-      this.scannerStatus = '🛑 Daily Circuit Breaker Active: 2 losses hit today (-₹2,000 max drawdown). Capital 100% protected.';
+    // 1. Daily Circuit Breaker Check (6 disciplined / 8 turbo losses max)
+    const maxDailyLosses = this.tradingMode === 'TURBO' ? 8 : 6;
+    if (this.dailyStats.lossCount >= maxDailyLosses) {
+      this.scannerStatus = `🛑 Daily Circuit Breaker Active: ${maxDailyLosses} losses hit today. Capital protected until tomorrow IST.`;
       if (Math.random() < 0.08) {
         this.addLog('CIRCUIT_BREAKER', this.scannerStatus);
       }
       return;
     }
 
-    // 2. Max Daily Trades Limit (15 quality disciplined trades in Disciplined, 25 in Turbo Mode)
-    const maxTradesAllowed = this.tradingMode === 'TURBO' ? 25 : 15;
+    // 2. Max Daily Trades Limit (24 Disciplined / 45 Turbo for continuous 24/7 learning)
+    const maxTradesAllowed = this.tradingMode === 'TURBO' ? 45 : 24;
     if (this.dailyStats.tradesCount >= maxTradesAllowed) {
-      this.scannerStatus = `🛡️ Max ${maxTradesAllowed} trades reached for today. Sitting on hands to prevent overtrading.`;
+      this.scannerStatus = `🛡️ Max ${maxTradesAllowed} trades reached for today. Studying market structure.`;
       if (Math.random() < 0.08) {
         this.addLog('RISK_SHIELD', this.scannerStatus);
       }
       return;
+    }
+
+    // 2.5 Smart 24/7 Multi-Asset Rotation across BTCUSDT -> ETHUSDT -> SOLUSDT every 4 idle scans
+    this._idleScanTicks = (this._idleScanTicks || 0) + 1;
+    if (this._idleScanTicks >= 4) {
+      this._idleScanTicks = 0;
+      const keys = Object.keys(this.assets);
+      const nextIdx = (keys.indexOf(this.activeAssetKey) + 1) % keys.length;
+      const nextKey = keys[nextIdx];
+      if (nextKey && nextKey !== this.activeAssetKey) {
+        this.activeAssetKey = nextKey;
+        const nextAsset = this.assets[nextKey];
+        if (this.marketRadar?.[nextKey]?.price) {
+          this.livePrice = this.marketRadar[nextKey].price;
+        }
+        this.scannerStatus = `🔄 24/7 Multi-Asset Radar switched to ${nextAsset.name} hunting 6-Skill setups...`;
+      }
     }
 
     // 3. Fetch real 5-minute candlestick market structure from Binance Vision 24/7

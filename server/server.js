@@ -762,8 +762,29 @@ app.get('/health', (_req, res) => {
   res.json({ ok: true, service: 'vibe-trader-ai', uptimeSec: Math.round(process.uptime()) });
 });
 
+app.get('/api/bot/cloud-sync', async (_req, res) => {
+  try {
+    const [memRestored, botRestored] = await Promise.all([
+      traderMemory.hydrateFromCloud(),
+      autonomousBot.hydrateFromCloud()
+    ]);
+    res.json({
+      ok: true,
+      restored: { memory: memRestored, bot: botRestored },
+      wallet: autonomousBot.wallet,
+      memory: { xp: traderMemory.xp, level: traderMemory.level, levelTitle: traderMemory.levelTitle, rules: traderMemory.learnedRules.length }
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 app.listen(PORT, () => {
   console.log(`🚀 VibeTrader AI Backend running on http://localhost:${PORT}`);
+  // Hydrate persistent state & XP memory from Cloud Firestore / Railway on boot
+  Promise.all([traderMemory.hydrateFromCloud(), autonomousBot.hydrateFromCloud()])
+    .then(([mOk, bOk]) => console.log(`☁️ [CloudSync] Boot hydration complete (memory=${mOk}, bot=${bOk})`))
+    .catch(() => {});
 
   // 24/7 Anti-Sleep Keep-Alive: Ping self every 8 minutes so Render free tier NEVER sleeps!
   const publicUrl = process.env.RENDER_EXTERNAL_URL || 'https://vibe-trader-ai.onrender.com';
