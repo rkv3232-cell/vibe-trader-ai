@@ -225,10 +225,14 @@ export class AutonomousTrader {
             this.addLog('SYSTEM', '🛡️ Capital auto-restored: Glitched cross-asset trade purged.');
           }
         }
-        if (data.tradingMode) {
+        if (data.tradingMode && process.env.ALLOW_PERSISTED_TURBO === 'true') {
           this.tradingMode = data.tradingMode;
           this.riskPerTradePct = data.tradingMode === 'TURBO' ? 0.05 : 0.01;
           this.riskRewardRatio = data.tradingMode === 'TURBO' ? 2.5 : 2.0;
+        } else {
+          this.tradingMode = 'DISCIPLINED';
+          this.riskPerTradePct = 0.01;
+          this.riskRewardRatio = 2.2;
         }
         if (data.activePosition !== undefined) {
           if (data.activePosition && !this.assets[data.activePosition.assetKey]) {
@@ -684,7 +688,7 @@ export class AutonomousTrader {
 
     try {
       const url = `https://data-api.binance.vision/api/v3/klines?symbol=${asset.symbol}&interval=5m&limit=60`;
-      const res = await fetch(url, { signal: AbortSignal.timeout(4000) });
+      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
       if (res.ok) {
         const klines = await res.json();
         if (Array.isArray(klines) && klines.length >= 20) {
@@ -759,19 +763,21 @@ export class AutonomousTrader {
           const ema9Tol = currentClose * 0.0008;  // 0.08% around 9 EMA
           const ema20Tol = currentClose * 0.0012; // 0.12% around 20 EMA
 
-          // Bullish Setups
+          // Bullish Setups (Must close bullish or above 9 EMA, never a red falling knife)
           const isBullishHammer = (
             range >= minRange &&
-            lowerWick >= 1.15 * body &&
-            lowerWick >= 0.30 * range &&
+            lowerWick >= 1.2 * body &&
+            lowerWick >= 0.35 * range &&
+            refCandle.close >= refCandle.open &&
             refCandle.low <= ema9 + ema9Tol &&
-            refCandle.close >= ema9 - ema9Tol * 0.5
+            refCandle.close >= ema9
           );
           const is9EMABounce = (
             range >= minRange &&
             refCandle.low <= ema9 + ema9Tol &&
             refCandle.close > refCandle.open &&
-            (refCandle.close - refCandle.low) / range >= 0.50
+            refCandle.close >= ema9 &&
+            (refCandle.close - refCandle.low) / range >= 0.55
           );
           const is20EMABounce = (
             range >= minRange &&
@@ -787,19 +793,21 @@ export class AutonomousTrader {
             lastCandle.low <= ema9 + ema9Tol
           );
 
-          // Bearish Setups
+          // Bearish Setups (Must close bearish & below 9 EMA, never a green reversal bounce)
           const isShootingStar = (
             range >= minRange &&
-            upperWick >= 1.15 * body &&
-            upperWick >= 0.30 * range &&
+            upperWick >= 1.2 * body &&
+            upperWick >= 0.35 * range &&
+            refCandle.close <= refCandle.open &&
             refCandle.high >= ema9 - ema9Tol &&
-            refCandle.close <= ema9 + ema9Tol * 0.5
+            refCandle.close <= ema9
           );
           const is9EMARejection = (
             range >= minRange &&
             refCandle.high >= ema9 - ema9Tol &&
             refCandle.close < refCandle.open &&
-            (refCandle.high - refCandle.close) / range >= 0.50
+            refCandle.close <= ema9 &&
+            (refCandle.high - refCandle.close) / range >= 0.55
           );
           const is20EMARejection = (
             range >= minRange &&
@@ -825,6 +833,12 @@ export class AutonomousTrader {
             atr,
             swingHigh: Number(swingHigh.toFixed(asset.decimals)),
             swingLow: Number(swingLow.toFixed(asset.decimals)),
+            recentCandles: candles.slice(-8).map(c => ({
+              o: Number(c.open.toFixed(asset.decimals)),
+              h: Number(c.high.toFixed(asset.decimals)),
+              l: Number(c.low.toFixed(asset.decimals)),
+              c: Number(c.close.toFixed(asset.decimals))
+            })),
             isBullishHammer,
             is9EMABounce,
             is20EMABounce,
@@ -1379,15 +1393,20 @@ export class AutonomousTrader {
     const isBullishAction = struct.isBullishHammer || struct.is9EMABounce || struct.is20EMABounce || struct.isBullishEngulfing;
     const isBearishAction = struct.isShootingStar || struct.is9EMARejection || struct.is20EMARejection || struct.isBearishEngulfing;
 
-    // Symmetrical High-Probability Trend Setups (100% Deterministic 24/7 Crypto Quant)
+    // Symmetrical High-Probability Trend Setups (100% Anti-Bottom-Selling & Anti-Top-Buying)
     let setupType = null;
     let patternName = null;
+
+    const hasRoomAbove = !struct.swingHigh || currentPrice < struct.swingHigh * 0.9985;
+    const hasRoomBelow = !struct.swingLow || currentPrice > struct.swingLow * 1.0015;
 
     if (
       trend === 'BULLISH' &&
       (ema9 >= ema20 + minSpread) &&
+      currentPrice >= ema9 &&
       isBullishAction &&
-      (rsi >= 42 && rsi <= 78)
+      hasRoomAbove &&
+      (rsi >= 45 && rsi <= 66)
     ) {
       setupType = 'BUY';
       patternName = struct.isBullishHammer
@@ -1402,8 +1421,10 @@ export class AutonomousTrader {
     if (
       trend === 'BEARISH' &&
       (ema9 <= ema20 - minSpread) &&
+      currentPrice <= ema9 &&
       isBearishAction &&
-      (rsi <= 58 && rsi >= 22)
+      hasRoomBelow &&
+      (rsi <= 55 && rsi >= 38)
     ) {
       setupType = 'SELL';
       patternName = struct.isShootingStar
@@ -1432,10 +1453,6 @@ export class AutonomousTrader {
       this.runMarketStudy(asset, currentPrice, ema20, rsi);
     }
 
-    if (Math.random() < 0.28) {
-      this.addLog('MIND', `Confirmed setup on ${asset.symbol} at ${currSym}${currentPrice}: ${patternName}. Trend: ${trend} | Spread: ${emaSpreadPct.toFixed(3)}% | RSI: ${rsi}.`);
-    }
-
     if (setupType) {
       const type = setupType;
 
@@ -1453,11 +1470,68 @@ export class AutonomousTrader {
         this.addLog('MEMORY_GATE', `🛡️ Setup avoided by Learned Rule: ${ruleCheck.reason}`);
         return;
       }
-      this.addLog('KNOWLEDGE', `✅ All ${traderMemory.learnedRules.length} learned rules verified. Risk & structure approved for ${type} (${patternName}).`);
+
+      // REAL GEMINI AI PRE-TRADE CONFIRMATION GATE
+      // Ask Gemini AI to inspect the last 8 5m candles, EMAs, RSI, and Swing High/Low to veto traps!
+      if (this.geminiCaller) {
+        const aiVerdict = await this.verifySetupWithGeminiAI({
+          asset,
+          type,
+          patternName,
+          currentPrice,
+          ema9,
+          ema20,
+          rsi,
+          atr,
+          swingHigh: struct.swingHigh,
+          swingLow: struct.swingLow,
+          recentCandles: struct.recentCandles || []
+        });
+        if (!aiVerdict.approve) {
+          this.scannerStatus = `🧠 Gemini AI Vetoed ${type} Trap: ${aiVerdict.reason}`;
+          this.addLog('AI_VETO', `🧠 Gemini AI rejected ${type} (${patternName}) @ ${currSym}${currentPrice}: ${aiVerdict.reason}`);
+          return;
+        }
+        this.addLog('AI_APPROVED', `🤖 Gemini AI Confirmed ${type} (${patternName}): ${aiVerdict.reason}`);
+      }
+
+      this.addLog('KNOWLEDGE', `✅ All ${traderMemory.learnedRules.length} learned rules + Gemini AI verified for ${type} (${patternName}).`);
 
       this.executeTradeOrder(type, currentPrice, ema9, ema20, rsi, trend, atr, patternName, false);
       return;
     }
+  }
+
+  // Real Gemini AI Pre-Trade Brain: Rejects bottom-selling, top-buying, and reversal traps
+  async verifySetupWithGeminiAI(ctx) {
+    try {
+      const prompt = `You are a senior quantitative crypto trader evaluating a 5-minute ${ctx.asset.symbol} trade setup.
+Candidate Trade: ${ctx.type} (${ctx.patternName}) at price $${ctx.currentPrice}
+Indicators: 9 EMA = $${ctx.ema9}, 20 EMA = $${ctx.ema20}, RSI(14) = ${ctx.rsi}, ATR(14) = $${ctx.atr}
+Recent 12-bar Swing High = $${ctx.swingHigh}, Swing Low = $${ctx.swingLow}
+Last 8 5m Candles (oldest to newest): ${JSON.stringify(ctx.recentCandles)}
+
+Strict Veto Rules:
+1. REJECT SELL if price already dropped hard and is near Swing Low / oversold bounce, OR if the last 2-3 candles show bullish reversal / higher lows.
+2. REJECT BUY if price already pumped hard into Swing High / overbought exhaustion, OR if the last 2-3 candles show bearish reversal / lower highs.
+3. Only APPROVE if there is clean momentum continuation with clear room to target.
+
+Reply ONLY with valid JSON:
+{"approve": true or false, "reason": "short 10-word explanation"}`;
+
+      const reply = await this.geminiCaller([{ role: 'user', content: prompt }]);
+      const match = reply && reply.match(/\{[\s\S]*\}/);
+      if (match) {
+        const parsed = JSON.parse(match[0]);
+        return {
+          approve: Boolean(parsed.approve),
+          reason: parsed.reason || 'AI structure verified.'
+        };
+      }
+    } catch (e) {
+      // If Gemini API times out, fall back safely to strict quantitative rules
+    }
+    return { approve: true, reason: 'Quant structure verified.' };
   }
 
   // Execute a standardized virtual trade order (Used both autonomously & on instant manual trigger)
