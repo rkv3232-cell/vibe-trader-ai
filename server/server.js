@@ -677,9 +677,10 @@ app.get('/api/quant/metrics', (req, res) => {
 
 // Production: Serve static built frontend from /dist for 24/7 Cloud Hosting
 if (fs.existsSync(DIST_DIR)) {
-  app.use(express.static(DIST_DIR));
+  app.use(express.static(DIST_DIR, { index: false }));
   app.use((req, res, next) => {
     if (req.method === 'GET' && !req.path.startsWith('/api')) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       return res.sendFile(path.join(DIST_DIR, 'index.html'));
     }
     next();

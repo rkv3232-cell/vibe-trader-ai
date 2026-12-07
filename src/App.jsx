@@ -3140,11 +3140,11 @@ export default function App() {
                         <div className="grid grid-cols-3 gap-2 text-[11px] font-mono bg-zinc-900/80 p-2 rounded-lg border border-zinc-800">
                           <div>
                             <div className="text-[10px] text-zinc-500">Entry</div>
-                            <div className="text-zinc-200 font-bold">₹{botState.activePosition.entryPrice}</div>
+                            <div className="text-zinc-200 font-bold">{botState.activePosition.currency || '$'}{botState.activePosition.entryPrice}</div>
                           </div>
                           <div>
                             <div className="text-[10px] text-rose-400 font-semibold">Stop Loss</div>
-                            <div className="text-rose-300 font-bold">₹{botState.activePosition.stopLoss}</div>
+                            <div className="text-rose-300 font-bold">{botState.activePosition.currency || '$'}{botState.activePosition.stopLoss}</div>
                           </div>
                           <div>
                             <div className="text-[10px] text-emerald-400 font-semibold">
@@ -3152,7 +3152,7 @@ export default function App() {
                                 ? 'Next Target'
                                 : 'Target (1:2)'}
                             </div>
-                            <div className="text-emerald-300 font-bold">₹{botState.activePosition.targetPrice}</div>
+                            <div className="text-emerald-300 font-bold">{botState.activePosition.currency || '$'}{botState.activePosition.targetPrice}</div>
                           </div>
                         </div>
 
