@@ -1038,11 +1038,14 @@ export default function App() {
     setIsLoading(true);
 
     try {
-      // Build history for backend API
-      const history = (targetChat?.messages || []).map((m) => ({
-        role: m.role,
-        content: m.content
-      }));
+      // Build clean alternating history (skip previous error bubbles & cap length)
+      const history = (targetChat?.messages || [])
+        .filter((m) => m && !m.isError && typeof m.content === 'string' && m.content.trim())
+        .slice(-15)
+        .map((m) => ({
+          role: m.role,
+          content: m.content
+        }));
       history.push({ role: 'user', content: messageContent || 'Chart analysis request' });
 
       const res = await fetch('/api/chat', {
@@ -1055,11 +1058,18 @@ export default function App() {
           tradingMode: tradingMode,
           speaker: selectedSpeaker,
           pace: speechPace
-        })
+        }),
+        signal: AbortSignal.timeout(30000)
       });
 
-      const data = await res.json();
-      if (data.error) throw new Error(data.error);
+      const rawText = await res.text();
+      let data = {};
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        throw new Error(`Server HTTP ${res.status}: ${rawText.slice(0, 140) || 'Invalid server response'}`);
+      }
+      if (!res.ok || data.error) throw new Error(data.error || `Server HTTP ${res.status}`);
 
       const aiReply = data.reply || 'Analysis complete.';
       let aiAudio = data.audio || null;
@@ -1255,10 +1265,18 @@ export default function App() {
           speaker: selectedSpeaker,
           pace: speechPace,
           prompt: customPrompt
-        })
+        }),
+        signal: AbortSignal.timeout(30000)
       });
 
-      const data = await res.json();
+      const rawText = await res.text();
+      let data = {};
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        throw new Error(`Screen API HTTP ${res.status}`);
+      }
+      if (!res.ok || data.error) throw new Error(data.error || `Screen API HTTP ${res.status}`);
       if (data.reply) {
         setLatestLiveAdvice(data.reply);
         const liveMsg = {

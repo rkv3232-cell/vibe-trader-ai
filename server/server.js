@@ -20,23 +20,55 @@ const PORT = process.env.PORT || 3001;
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 
-// Helper: Call Gemini API (with automatic model fallback & retry)
-async function callGemini(messages, imageBase64 = null, customSystemPrompt = null) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  // Tested active models with full quota & vision
+// Helper: Normalize & sanitize chat history so Gemini/OpenRouter/Groq never fail on alternating roles or empty text
+function sanitizeMessages(messages) {
+  const raw = Array.isArray(messages) ? messages : [];
+  const cleaned = [];
+  for (const m of raw) {
+    if (!m || m.isError) continue;
+    const role = (m.role === 'assistant' || m.role === 'model') ? 'assistant' : 'user';
+    const content = typeof m.content === 'string' ? m.content.trim() : String(m.content || '').trim();
+    if (!content) continue;
+    if (cleaned.length > 0 && cleaned[cleaned.length - 1].role === role) {
+      cleaned[cleaned.length - 1].content += `\n\n${content}`;
+    } else {
+      cleaned.push({ role, content });
+    }
+  }
+  while (cleaned.length > 0 && cleaned[0].role !== 'user') {
+    cleaned.shift();
+  }
+  const sliced = cleaned.slice(-16);
+  while (sliced.length > 0 && sliced[0].role !== 'user') {
+    sliced.shift();
+  }
+  return sliced.length > 0 ? sliced : [{ role: 'user', content: 'Analyze current market setup.' }];
+}
+
+function getGeminiKeys() {
+  const pool = [process.env.GEMINI_API_KEYS || '', process.env.GEMINI_API_KEY || '']
+    .join(',')
+    .split(/[,;\s]+/)
+    .map(k => k.trim())
+    .filter(Boolean);
+  return [...new Set(pool)];
+}
+
+// Helper: Call Gemini API (with multi-key rotation, model fallback & strict timeout)
+async function callGeminiOnly(messages, imageBase64 = null, customSystemPrompt = null) {
+  const keys = getGeminiKeys();
+  if (keys.length === 0) throw new Error('GEMINI_API_KEY not configured');
   const models = [
     'gemini-2.5-flash',
-    'gemini-3.5-flash',
-    'gemini-3.5-flash-lite'
+    'gemini-3.5-flash-lite',
+    'gemini-3.5-flash'
   ];
 
-  const contents = [];
-
-  for (const msg of messages) {
-    const role = msg.role === 'user' ? 'user' : 'model';
-    const parts = [{ text: msg.content }];
-    contents.push({ role, parts });
-  }
+  const safeMsgs = sanitizeMessages(messages);
+  const contents = safeMsgs.map(msg => ({
+    role: msg.role === 'user' ? 'user' : 'model',
+    parts: [{ text: msg.content }]
+  }));
 
   if (imageBase64) {
     const cleanBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, '');
@@ -75,54 +107,49 @@ async function callGemini(messages, imageBase64 = null, customSystemPrompt = nul
   let lastError = null;
 
   for (const model of models) {
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
+    for (const apiKey of keys) {
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(10000)
+        });
 
-      if (response.ok) {
-        const data = await response.json();
-        const candidate = data.candidates?.[0];
-        const reply = candidate?.content?.parts?.map(p => p.text).join('') || 'Koi response generate nahi ho paya.';
-        return reply;
-      } else {
-        const errText = await response.text();
-        console.warn(`Gemini model ${model} status ${response.status}:`, errText);
-        lastError = new Error(`Gemini ${model} error: ${response.status} - ${errText}`);
+        if (response.ok) {
+          const data = await response.json();
+          const candidate = data.candidates?.[0];
+          const reply = (candidate?.content?.parts?.map(p => p.text).join('') || '').trim();
+          if (reply) return reply;
+          lastError = new Error(`Gemini ${model} returned empty candidate`);
+        } else {
+          const errText = (await response.text()).slice(0, 240);
+          console.warn(`Gemini model ${model} status ${response.status}:`, errText);
+          lastError = new Error(`Gemini ${model} error: ${response.status} - ${errText}`);
+          if (response.status === 400) break; // Invalid payload won't be fixed by another key
+        }
+      } catch (e) {
+        console.warn(`Gemini model ${model} network/timeout error:`, e.message);
+        lastError = e;
       }
-    } catch (e) {
-      console.warn(`Gemini model ${model} network error:`, e.message);
-      lastError = e;
     }
   }
-
-  // If Gemini has temporary issues, seamless fallback to OpenRouter Nemotron Super VL!
-  console.warn('Gemini models unavailable, falling back to OpenRouter Nemotron VL...', lastError?.message);
-  try {
-    return await callOpenRouter(messages, 'nvidia/nemotron-3.5-super-vl:free', customSystemPrompt, imageBase64);
-  } catch (openRouterErr) {
-    console.warn('OpenRouter fallback failed, trying Groq...', openRouterErr?.message);
-    try {
-      return await callGroq(messages, 'openai/gpt-oss-120b', customSystemPrompt);
-    } catch (groqErr) {
-      throw lastError || openRouterErr || groqErr;
-    }
-  }
+  throw lastError || new Error('All Gemini models failed');
 }
 
 // Helper: Call OpenRouter (Supports Multimodal Images & Text)
 async function callOpenRouter(messages, model = 'nvidia/nemotron-3.5-super-vl:free', customSystemPrompt = null, imageBase64 = null) {
-  const apiKey = process.env.OPENROUTER_API_KEY;
+  const apiKey = (process.env.OPENROUTER_API_KEY || '').trim();
+  if (!apiKey) throw new Error('OPENROUTER_API_KEY not configured');
+  const safeMsgs = sanitizeMessages(messages);
   const formattedMessages = [
     { role: 'system', content: customSystemPrompt || getSystemPrompt(TRADING_MODES.HEDGE_FUND) }
   ];
 
-  for (let i = 0; i < messages.length; i++) {
-    const msg = messages[i];
-    const isLastUser = (i === messages.length - 1 && msg.role === 'user');
+  for (let i = 0; i < safeMsgs.length; i++) {
+    const msg = safeMsgs[i];
+    const isLastUser = (i === safeMsgs.length - 1 && msg.role === 'user');
 
     if (isLastUser && imageBase64) {
       const imgUrl = imageBase64.startsWith('data:') ? imageBase64 : `data:image/jpeg;base64,${imageBase64}`;
@@ -135,7 +162,7 @@ async function callOpenRouter(messages, model = 'nvidia/nemotron-3.5-super-vl:fr
       });
     } else {
       formattedMessages.push({
-        role: msg.role === 'assistant' || msg.role === 'model' ? 'assistant' : 'user',
+        role: msg.role,
         content: msg.content
       });
     }
@@ -152,24 +179,33 @@ async function callOpenRouter(messages, model = 'nvidia/nemotron-3.5-super-vl:fr
     body: JSON.stringify({
       model,
       messages: formattedMessages
-    })
+    }),
+    signal: AbortSignal.timeout(10000)
   });
 
+  if (!res.ok) {
+    const errBody = (await res.text()).slice(0, 200);
+    throw new Error(`OpenRouter HTTP ${res.status}: ${errBody}`);
+  }
   const data = await res.json();
   if (data.error) throw new Error(data.error.message || 'OpenRouter error');
-  return data.choices[0].message.content;
+  const content = (data?.choices?.[0]?.message?.content || '').trim();
+  if (!content) throw new Error('OpenRouter returned empty completion');
+  return content;
 }
 
 // Helper: Call Groq (Ultra-Fast LLM for instant text responses)
 async function callGroq(messages, model = 'openai/gpt-oss-120b', customSystemPrompt = null) {
-  const apiKey = process.env.GROQ_API_KEY;
+  const apiKey = (process.env.GROQ_API_KEY || '').trim();
+  if (!apiKey) throw new Error('GROQ_API_KEY not configured');
+  const safeMsgs = sanitizeMessages(messages);
   const formattedMessages = [
     { role: 'system', content: customSystemPrompt || getSystemPrompt(TRADING_MODES.HEDGE_FUND) }
   ];
 
-  for (const msg of messages) {
+  for (const msg of safeMsgs) {
     formattedMessages.push({
-      role: msg.role === 'assistant' || msg.role === 'model' ? 'assistant' : 'user',
+      role: msg.role,
       content: msg.content
     });
   }
@@ -183,12 +219,43 @@ async function callGroq(messages, model = 'openai/gpt-oss-120b', customSystemPro
     body: JSON.stringify({
       model,
       messages: formattedMessages
-    })
+    }),
+    signal: AbortSignal.timeout(8000)
   });
 
+  if (!res.ok) {
+    const errBody = (await res.text()).slice(0, 200);
+    throw new Error(`Groq HTTP ${res.status}: ${errBody}`);
+  }
   const data = await res.json();
   if (data.error) throw new Error(data.error.message || 'Groq error');
-  return data.choices[0].message.content;
+  const content = (data?.choices?.[0]?.message?.content || '').trim();
+  if (!content) throw new Error('Groq returned empty completion');
+  return content;
+}
+
+// Unified Cross-Provider Resilient AI Caller (Gemini <-> Groq <-> OpenRouter)
+async function callGemini(messages, imageBase64 = null, customSystemPrompt = null, preferredProvider = 'gemini') {
+  const order = imageBase64
+    ? (preferredProvider === 'openrouter' ? ['openrouter', 'gemini'] : ['gemini', 'openrouter'])
+    : preferredProvider === 'groq'
+      ? ['groq', 'gemini', 'openrouter']
+      : preferredProvider === 'openrouter'
+        ? ['openrouter', 'gemini', 'groq']
+        : ['gemini', 'groq', 'openrouter'];
+
+  let lastErr = null;
+  for (const prov of order) {
+    try {
+      if (prov === 'gemini') return await callGeminiOnly(messages, imageBase64, customSystemPrompt);
+      if (prov === 'groq') return await callGroq(messages, 'openai/gpt-oss-120b', customSystemPrompt);
+      if (prov === 'openrouter') return await callOpenRouter(messages, 'nvidia/nemotron-3.5-super-vl:free', customSystemPrompt, imageBase64);
+    } catch (err) {
+      console.warn(`AI provider '${prov}' failed, trying next fallback:`, err?.message);
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('All AI providers failed');
 }
 
 // Clean & format text specifically for warm, natural, human-sounding Sarvam AI Hindi TTS
@@ -249,7 +316,7 @@ function prepareTextForTTS(rawText) {
 async function generateSarvamAudio(text, speaker = 'shubh', pace = 1.0) {
   const apiKey = process.env.SARVAM_API_KEY;
   const cleanText = prepareTextForTTS(text);
-  if (!cleanText) return null;
+  if (!apiKey || !cleanText) return null;
 
   const response = await fetch('https://api.sarvam.ai/text-to-speech', {
     method: 'POST',
@@ -263,7 +330,8 @@ async function generateSarvamAudio(text, speaker = 'shubh', pace = 1.0) {
       speaker: speaker || 'shubh',
       pace: Number(pace) || 1.0,
       model: 'bulbul:v3'
-    })
+    }),
+    signal: AbortSignal.timeout(5000)
   });
 
   if (!response.ok) {
@@ -285,24 +353,20 @@ autonomousBot.setGeminiCaller(callGemini);
 // Route: Main Chat (Text + Image with 24-Repo Multi-Agent Trading Engine)
 app.post('/api/chat', async (req, res) => {
   try {
-    const { messages, image, modelProvider = 'gemini', tradingMode = 'hedge_fund', speaker = 'shubh', pace = 1.0 } = req.body;
+    const { messages, image, modelProvider = 'gemini', tradingMode = 'hedge_fund', speaker = 'shubh', pace = 1.0, skipTts = false } = req.body || {};
     const systemPrompt = getSystemPrompt(tradingMode);
+    const reply = await callGemini(messages, image, systemPrompt, modelProvider);
 
-    let reply = '';
-    if (image || modelProvider === 'gemini') {
-      reply = await callGemini(messages, image, systemPrompt);
-    } else if (modelProvider === 'groq') {
-      reply = await callGroq(messages, 'openai/gpt-oss-120b', systemPrompt);
-    } else {
-      reply = await callOpenRouter(messages, 'nvidia/nemotron-3.5-super-vl:free', systemPrompt, image);
-    }
-
-    // Auto-generate clear voice audio in parallel for instant playback
     let audio = null;
-    try {
-      audio = await generateSarvamAudio(reply, speaker, pace || 1.0);
-    } catch (e) {
-      console.warn('Voice generation warning:', e.message);
+    if (!skipTts) {
+      try {
+        audio = await Promise.race([
+          generateSarvamAudio(reply, speaker, pace || 1.0),
+          new Promise(resolve => setTimeout(() => resolve(null), 4500))
+        ]);
+      } catch (e) {
+        console.warn('Voice generation warning:', e.message);
+      }
     }
 
     res.json({ reply, audio, tradingMode });
