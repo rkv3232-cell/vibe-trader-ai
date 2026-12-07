@@ -751,6 +751,17 @@ if (fs.existsSync(DIST_DIR)) {
   });
 }
 
+process.on('uncaughtException', (err) => {
+  console.error('[UNCAUGHT EXCEPTION - kept alive]:', err?.stack || err);
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('[UNHANDLED REJECTION - kept alive]:', reason);
+});
+
+app.get('/health', (_req, res) => {
+  res.json({ ok: true, service: 'vibe-trader-ai', uptimeSec: Math.round(process.uptime()) });
+});
+
 app.listen(PORT, () => {
   console.log(`🚀 VibeTrader AI Backend running on http://localhost:${PORT}`);
 
