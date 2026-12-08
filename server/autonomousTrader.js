@@ -1151,16 +1151,29 @@ export class AutonomousTrader {
     // 🚀 DYNAMIC PROFIT-RIDING TRAILING ENGINE (BREATHING ROOM RUNNERS)
     // ==============================================================
 
-    // 1. Break-Even Protection: Move to Cost only when trade reaches at least +1.2R (giving room to breathe!)
-    if ((!pos.trailingStage || pos.trailingStage === 'INITIAL_RISK') && currentR >= 1.2) {
+    // 1. Break-Even Protection: Move to Cost+0.1R at +0.8R so winning trades NEVER turn into full losses!
+    if ((!pos.trailingStage || pos.trailingStage === 'INITIAL_RISK') && currentR >= 0.8) {
       pos.trailingStage = 'BREAKEVEN';
       pos.isTrailingActive = true;
-      pos.stopLoss = pos.entryPrice;
-      this.addLog('TRAIL_SL', `🛡️ Trailing Stop Loss moved to Cost (₹${pos.entryPrice}). Risk is now ₹0 (Free Trade)!`);
+      const beBuffer = pos.type === 'BUY'
+        ? Number((pos.entryPrice + stopDistance * 0.1).toFixed(asset.decimals))
+        : Number((pos.entryPrice - stopDistance * 0.1).toFixed(asset.decimals));
+      pos.stopLoss = beBuffer;
+      this.addLog('TRAIL_SL', `🛡️ Break-Even+ Protection at +0.8R: SL moved to $${beBuffer} (Free Trade + Fee Covered)!`);
     }
 
-    // 2. Milestone 2.0R Target (+₹2,000 in Disciplined, +₹10,000 in Turbo!): Lock in +1.2R profit guaranteed!
-    if ((pos.trailingStage === 'BREAKEVEN' || !pos.trailingStage) && currentR >= 2.0) {
+    // 2. Milestone 1.3R: Lock in +0.7R profit guaranteed!
+    if ((pos.trailingStage === 'BREAKEVEN' || !pos.trailingStage) && currentR >= 1.3) {
+      pos.trailingStage = 'TRAIL_1_3R';
+      const lockPrice = pos.type === 'BUY'
+        ? Number((pos.entryPrice + stopDistance * 0.7).toFixed(asset.decimals))
+        : Number((pos.entryPrice - stopDistance * 0.7).toFixed(asset.decimals));
+      pos.stopLoss = lockPrice;
+      this.addLog('TRAIL_RUNNER', `🔒 +1.3R Achieved! Locked +₹${Math.round(pos.riskAmount * 0.7)} profit.`);
+    }
+
+    // 3. Milestone 1.8R Target: Lock in +1.2R profit & let runner target 3R-5R!
+    if ((pos.trailingStage === 'TRAIL_1_3R' || pos.trailingStage === 'BREAKEVEN') && currentR >= 1.8) {
       pos.trailingStage = 'TRAIL_2R';
       const lockPrice = pos.type === 'BUY'
         ? Number((pos.entryPrice + stopDistance * 1.2).toFixed(asset.decimals))
@@ -1169,7 +1182,7 @@ export class AutonomousTrader {
       pos.targetPrice = pos.type === 'BUY'
         ? Number((pos.entryPrice + stopDistance * 3.0).toFixed(asset.decimals))
         : Number((pos.entryPrice - stopDistance * 3.0).toFixed(asset.decimals));
-      this.addLog('TRAIL_RUNNER', `🚀 1:2 R:R Milestone Achieved! Locked +₹${Math.round(pos.riskAmount * 1.2)} profit. Allowing runner to target 3R-5R!`);
+      this.addLog('TRAIL_RUNNER', `🚀 1.8R Milestone Achieved! Locked +₹${Math.round(pos.riskAmount * 1.2)} profit. Allowing runner to target 3R-5R!`);
     }
 
     // 3. Milestone 3.0R: Lock in +2.0R profit!
@@ -1235,19 +1248,21 @@ export class AutonomousTrader {
       return;
     }
 
-    // Check 3: Active Early Invalidation Cut (Protect Capital Before Full SL!)
-    const ema20 = this.calculateEMA(20);
-    if (openDurationMs > 2 * 60 * 1000 && pos.unrealizedPnL <= -(pos.riskAmount * 0.45)) {
-      const isStructBroken = (pos.type === 'BUY' && currentPrice < ema20 * 0.996) ||
-                             (pos.type === 'SELL' && currentPrice > ema20 * 1.004);
+    // Check 3: Active Early Invalidation Cut (Only if structure clearly breaks beyond -0.65R)
+    if (openDurationMs > 5 * 60 * 1000 && pos.unrealizedPnL <= -(pos.riskAmount * 0.65)) {
+      const ema20 = this.calculateEMA(20);
+      const isStructBroken = ema20 > 0 && Math.abs(currentPrice - ema20) / currentPrice < 0.05 && (
+        (pos.type === 'BUY' && currentPrice < ema20 * 0.994) ||
+        (pos.type === 'SELL' && currentPrice > ema20 * 1.006)
+      );
       if (isStructBroken) {
         this.closePosition('EARLY_MOMENTUM_CUT', currentPrice);
         return;
       }
     }
 
-    // Check 4: Active Stagnation Exit (Only if trade is dead flat for 45+ minutes, giving room for 9 candles to expand)
-    if (openDurationMs > 45 * 60 * 1000 && Math.abs(pos.unrealizedPnL) < (pos.riskAmount * 0.25)) {
+    // Check 4: Active Stagnation Exit (Only if trade is dead flat for 90+ minutes)
+    if (openDurationMs > 90 * 60 * 1000 && Math.abs(pos.unrealizedPnL) < (pos.riskAmount * 0.25)) {
       this.closePosition('ACTIVE_STAGNATION_EXIT', currentPrice);
       return;
     }
@@ -1515,8 +1530,14 @@ export class AutonomousTrader {
       }
     }
 
+    // ALWAYS bind active asset & live structure price AFTER rotation (prevents cross-asset price glitch!)
+    const activeAsset = this.assets[this.activeAssetKey] || this.assets.BTCUSDT;
+    const activeCurrSym = activeAsset.currency || '$';
+
     // 3. Fetch real 5-minute candlestick market structure from Binance Vision 24/7
     const struct = await this.fetchMarketStructure(this.activeAssetKey);
+    currentPrice = struct.price;
+    this.livePrice = currentPrice;
     const ema9 = struct.ema9;
     const ema20 = struct.ema20;
     const rsi = struct.rsi;
@@ -1524,11 +1545,11 @@ export class AutonomousTrader {
     const atr = struct.atr || (currentPrice * 0.0025);
     const emaSpread = Math.abs(ema9 - ema20);
     const emaSpreadPct = currentPrice > 0 ? (emaSpread / currentPrice) * 100 : 0;
-    const minSpread = currentPrice * 0.0002; // 0.02% minimum spread to confirm trending regime
+    const minSpread = currentPrice * 0.0005; // 0.05% minimum spread to filter flat-market chop!
 
     // 3.1 Sideways / Chop Filter
     if (emaSpread < minSpread) {
-      this.scannerStatus = `⚠️ Dead Zone Chop on ${asset.symbol}: 9 & 20 EMA compressed (Δ ${emaSpreadPct.toFixed(3)}% < 0.020%). Sitting on hands 24/7.`;
+      this.scannerStatus = `⚠️ Dead Zone Chop on ${activeAsset.symbol}: 9 & 20 EMA compressed (Δ ${emaSpreadPct.toFixed(3)}% < 0.050%). Sitting on hands 24/7.`;
       return;
     }
 
@@ -1544,7 +1565,7 @@ export class AutonomousTrader {
     const hasRoomBelow = !struct.swingLow || currentPrice > struct.swingLow * 1.0015;
     const mtfAllowsBuy = struct.macroTrend15m !== 'BEARISH';
     const mtfAllowsSell = struct.macroTrend15m !== 'BULLISH';
-    const hasVolume = (struct.volumeRatio ?? 1) >= 0.65;
+    const hasVolume = (struct.volumeRatio ?? 1) >= 0.80;
     const vwapAllowsBuy = !struct.vwap || currentPrice <= struct.vwap * 1.015;
     const vwapAllowsSell = !struct.vwap || currentPrice >= struct.vwap * 0.985;
 
@@ -1592,11 +1613,11 @@ export class AutonomousTrader {
 
     if (!setupType) {
       const neededAction = trend === 'BULLISH' ? '9/20 EMA Bounce + 15m/VWAP Alignment' : '9/20 EMA Rejection + 15m/VWAP Alignment';
-      this.scannerStatus = `24/7 Crypto Radar: ${asset.symbol} @ ${currSym}${currentPrice.toLocaleString('en-US')} | 5m: ${trend} | 15m: ${struct.macroTrend15m || 'NEUTRAL'} | VWAP: ${currSym}${struct.vwap || ema20} | Vol: ${struct.volumeRatio || 1}x | F&G: ${struct.fearGreed?.value || 50} (${struct.fearGreed?.label || 'Neutral'}) | Hunting ${neededAction}.`;
+      this.scannerStatus = `24/7 Crypto Radar: ${activeAsset.symbol} @ ${activeCurrSym}${currentPrice.toLocaleString('en-US')} | 5m: ${trend} | 15m: ${struct.macroTrend15m || 'NEUTRAL'} | VWAP: ${activeCurrSym}${struct.vwap || ema20} | Vol: ${struct.volumeRatio || 1}x | F&G: ${struct.fearGreed?.value || 50} (${struct.fearGreed?.label || 'Neutral'}) | Hunting ${neededAction}.`;
 
       this.cycleCounter = (this.cycleCounter || 0) + 1;
       if (this.cycleCounter % 30 === 0 && this.geminiCaller) {
-        this.runMarketStudy(asset, currentPrice, ema20, rsi);
+        this.runMarketStudy(activeAsset, currentPrice, ema20, rsi);
       }
       return;
     }
@@ -1604,7 +1625,7 @@ export class AutonomousTrader {
     // Periodic Continuous AI Market Structure Study
     this.cycleCounter = (this.cycleCounter || 0) + 1;
     if (this.cycleCounter % 30 === 0 && this.geminiCaller) {
-      this.runMarketStudy(asset, currentPrice, ema20, rsi);
+      this.runMarketStudy(activeAsset, currentPrice, ema20, rsi);
     }
 
     if (setupType) {
@@ -1658,7 +1679,7 @@ export class AutonomousTrader {
       // Skill 5: Gemini AI Final Pre-Trade Veto Gate
       if (this.geminiCaller) {
         const aiVerdict = await this.verifySetupWithGeminiAI({
-          asset,
+          asset: activeAsset,
           type,
           patternName,
           currentPrice,
@@ -1674,7 +1695,7 @@ export class AutonomousTrader {
         });
         if (!aiVerdict.approve) {
           this.scannerStatus = `🧠 Gemini AI Vetoed ${type} Trap: ${aiVerdict.reason}`;
-          this.addLog('AI_VETO', `🧠 Gemini AI rejected ${type} (${patternName}) @ ${currSym}${currentPrice}: ${aiVerdict.reason}`);
+          this.addLog('AI_VETO', `🧠 Gemini AI rejected ${type} (${patternName}) @ ${activeCurrSym}${currentPrice}: ${aiVerdict.reason}`);
           return;
         }
         this.addLog('AI_APPROVED', `🤖 ALL 6 SKILLS + Gemini AI Confirmed ${type} (${patternName}): ${aiVerdict.reason}`);
