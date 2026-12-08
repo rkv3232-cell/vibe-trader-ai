@@ -1547,24 +1547,7 @@ export class AutonomousTrader {
       return;
     }
 
-    // 2.5 Smart 24/7 Multi-Asset Rotation across BTCUSDT -> ETHUSDT -> SOLUSDT every 4 idle scans
-    this._idleScanTicks = (this._idleScanTicks || 0) + 1;
-    if (this._idleScanTicks >= 4) {
-      this._idleScanTicks = 0;
-      const keys = Object.keys(this.assets);
-      const nextIdx = (keys.indexOf(this.activeAssetKey) + 1) % keys.length;
-      const nextKey = keys[nextIdx];
-      if (nextKey && nextKey !== this.activeAssetKey) {
-        this.activeAssetKey = nextKey;
-        const nextAsset = this.assets[nextKey];
-        if (this.marketRadar?.[nextKey]?.price) {
-          this.livePrice = this.marketRadar[nextKey].price;
-        }
-        this.scannerStatus = `🔄 24/7 Multi-Asset Radar switched to ${nextAsset.name} hunting 6-Skill setups...`;
-      }
-    }
-
-    // ALWAYS bind active asset & live structure price AFTER rotation (prevents cross-asset price glitch!)
+    // Dedicated 24/7/365 Focus: Stay locked on user's selected best crypto asset (default BTCUSDT, no auto-switching)
     const activeAsset = this.assets[this.activeAssetKey] || this.assets.BTCUSDT;
     const activeCurrSym = activeAsset.currency || '$';
 
