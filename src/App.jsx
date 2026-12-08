@@ -212,21 +212,32 @@ const NiftyLightweightChart = React.memo(({ livePrice = 95000, isRunning = true,
     const ro = new ResizeObserver(handleResize);
     ro.observe(chartContainerRef.current);
 
-    // Fetch live 5m 24/7 Crypto candles from backend
+    // Fetch initial 5m candles + periodic EMA sync (NO full rebuild or fitContent jump!)
+    let hasInitializedChart = false;
     const fetchCandles = async () => {
       try {
         const res = await fetch(`/api/crypto/candles?asset=${encodeURIComponent(symbol)}`);
         if (res.ok) {
           const data = await res.json();
           if (Array.isArray(data.candles) && data.candles.length > 0) {
-            candleSeries.setData(data.candles);
-            if (Array.isArray(data.ema20) && data.ema20.length > 0) {
-              ema20Series.setData(data.ema20);
+            if (!hasInitializedChart) {
+              candleSeries.setData(data.candles);
+              if (Array.isArray(data.ema20) && data.ema20.length > 0) {
+                ema20Series.setData(data.ema20);
+              }
+              if (Array.isArray(data.ema9) && data.ema9.length > 0) {
+                ema9Series.setData(data.ema9);
+              }
+              chart.timeScale().fitContent();
+              hasInitializedChart = true;
+            } else {
+              const lastC = data.candles[data.candles.length - 1];
+              const lastE9Obj = data.ema9?.[data.ema9.length - 1];
+              const lastE20Obj = data.ema20?.[data.ema20.length - 1];
+              candleSeries.update(lastC);
+              if (lastE9Obj) ema9Series.update(lastE9Obj);
+              if (lastE20Obj) ema20Series.update(lastE20Obj);
             }
-            if (Array.isArray(data.ema9) && data.ema9.length > 0) {
-              ema9Series.setData(data.ema9);
-            }
-            chart.timeScale().fitContent();
 
             const last = data.candles[data.candles.length - 1];
             const lastE9 = data.ema9?.[data.ema9.length - 1]?.value || last.close;
@@ -254,10 +265,45 @@ const NiftyLightweightChart = React.memo(({ livePrice = 95000, isRunning = true,
     };
 
     fetchCandles();
-    const pollId = setInterval(fetchCandles, 8000);
+    const pollId = setInterval(fetchCandles, 15000);
+
+    // Real-Time Binance WebSocket Stream for Zero-Lag Live Candle Ticks!
+    let ws = null;
+    try {
+      ws = new WebSocket(`wss://stream.binance.com:9443/ws/${symbol.toLowerCase()}@kline_5m`);
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          const k = msg?.k;
+          if (!k || !hasInitializedChart) return;
+          const liveCandle = {
+            time: Math.floor(k.t / 1000),
+            open: parseFloat(k.o),
+            high: parseFloat(k.h),
+            low: parseFloat(k.l),
+            close: parseFloat(k.c)
+          };
+          candleSeries.update(liveCandle);
+          const change = Number((liveCandle.close - liveCandle.open).toFixed(2));
+          const changePct = Number(((change / liveCandle.open) * 100).toFixed(2));
+          setLegend((prev) => prev.isHovered ? prev : {
+            ...prev,
+            open: liveCandle.open,
+            high: liveCandle.high,
+            low: liveCandle.low,
+            close: liveCandle.close,
+            change,
+            changePct
+          });
+        } catch (e) { /* ignore tick parse error */ }
+      };
+    } catch (wsErr) {
+      console.warn('Binance WS fallback to polling:', wsErr);
+    }
 
     return () => {
       clearInterval(pollId);
+      if (ws && ws.readyState <= 1) ws.close();
       ro.disconnect();
       chart.remove();
       chartRef.current = null;
@@ -486,7 +532,7 @@ export default function App() {
     };
 
     fetchBotState();
-    const interval = setInterval(fetchBotState, showAutoTrader ? 3000 : 8000);
+    const interval = setInterval(fetchBotState, showAutoTrader ? 5000 : 12000);
     return () => clearInterval(interval);
   }, [showAutoTrader, autoSpeak, selectedSpeaker, speechPace, botAnnouncementQueue]);
 

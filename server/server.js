@@ -350,11 +350,39 @@ async function generateSarvamAudio(text, speaker = 'shubh', pace = 1.0) {
 // Hook Gemini AI caller into Autonomous Trader for post-mortems
 autonomousBot.setGeminiCaller(callGemini);
 
-// Route: Main Chat (Text + Image with 24-Repo Multi-Agent Trading Engine)
+// Route: Main Chat (Text + Image with 24-Repo Multi-Agent Trading Engine + LIVE Market Context)
 app.post('/api/chat', async (req, res) => {
   try {
     const { messages, image, modelProvider = 'gemini', tradingMode = 'hedge_fund', speaker = 'shubh', pace = 1.0, skipTts = false } = req.body || {};
-    const systemPrompt = getSystemPrompt(tradingMode);
+
+    // Fetch real-time live market context so AI Assistant NEVER hallucinates stale prices!
+    let liveContextBlock = '';
+    try {
+      const botState = autonomousBot.getState();
+      const struct = await autonomousBot.fetchMarketStructure(botState.activeAsset?.key || 'BTCUSDT');
+      const asset = botState.activeAsset || { symbol: 'BTCUSDT', name: 'Bitcoin (BTC/USDT)', currency: '$' };
+      const curr = asset.currency || '$';
+      liveContextBlock = `
+
+=== LIVE REAL-TIME MARKET & BOT TELEMETRY (USE THESE EXACT NUMBERS!) ===
+- Active Market: ${asset.name} (${asset.symbol}) — 24/7/365 Live Crypto
+- EXACT CURRENT LIVE PRICE: ${curr}${struct.price}
+- 5m Trend: ${struct.trend} | 15m Macro Trend: ${struct.macroTrend15m || 'NEUTRAL'}
+- 9 EMA: ${curr}${struct.ema9} | 20 EMA: ${curr}${struct.ema20} | Session VWAP: ${curr}${struct.vwap || struct.ema20}
+- RSI(14): ${struct.rsi} | ATR(14): ${curr}${struct.atr || 0} | Volume Ratio: ${struct.volumeRatio || 1}x
+- Recent Swing High: ${curr}${struct.swingHigh || struct.price} | Swing Low: ${curr}${struct.swingLow || struct.price}
+- Fear & Greed Index: ${struct.fearGreed?.value ?? 50} (${struct.fearGreed?.label || 'Neutral'})
+- Detected Candlestick Patterns (cm45t3r): Bullish=[${(struct.cmBullPatterns || []).join(', ') || 'None'}], Bearish=[${(struct.cmBearPatterns || []).join(', ') || 'None'}]
+- Bot Virtual Equity: ₹${botState.wallet?.equity} | Mode: ${botState.tradingMode} (${(botState.riskPerTradePct * 100).toFixed(1)}% risk)
+- Active Open Position: ${botState.activePosition ? `${botState.activePosition.type} ${botState.activePosition.symbol} @ ${curr}${botState.activePosition.entryPrice}, SL ${curr}${botState.activePosition.stopLoss}, Target ${curr}${botState.activePosition.targetPrice}, PnL ₹${botState.activePosition.unrealizedPnL}` : 'None'}
+- Live Scanner Status: ${botState.scannerStatus}
+CRITICAL INSTRUCTION: Always quote the EXACT live price (${curr}${struct.price}) and indicators above. NEVER invent or guess an old price like $67,000 or ₹25,800.
+====================================================================`;
+    } catch (ctxErr) {
+      console.warn('Live context fetch warning:', ctxErr.message);
+    }
+
+    const systemPrompt = getSystemPrompt(tradingMode) + liveContextBlock;
     const reply = await callGemini(messages, image, systemPrompt, modelProvider);
 
     let audio = null;
@@ -362,7 +390,7 @@ app.post('/api/chat', async (req, res) => {
       try {
         audio = await Promise.race([
           generateSarvamAudio(reply, speaker, pace || 1.0),
-          new Promise(resolve => setTimeout(() => resolve(null), 4500))
+          new Promise(resolve => setTimeout(() => resolve(null), 2500))
         ]);
       } catch (e) {
         console.warn('Voice generation warning:', e.message);
