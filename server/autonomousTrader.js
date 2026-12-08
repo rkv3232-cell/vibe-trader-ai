@@ -8,6 +8,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { traderMemory } from './traderMemory.js';
+import * as candlestickLib from './candlestick/index.mjs';
 import { pullCloudSnapshot, pushCloudSnapshot, pushJournalTrade } from './cloudSync.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -917,6 +918,37 @@ export class AutonomousTrader {
             lastCandle.high >= ema9 - ema9Tol
           );
 
+          // cm45t3r/candlestick Full Pattern Recognition (20+ Institutional Candlestick Patterns)
+          const c1 = candles[candles.length - 1];
+          const c2 = candles[candles.length - 2] || c1;
+          const c3 = candles[candles.length - 3] || c2;
+
+          const cmBullPatterns = [];
+          const cmBearPatterns = [];
+          try {
+            if (candlestickLib.isBullishHammer(c1) || candlestickLib.isBullishHammer(c2)) cmBullPatterns.push('Hammer (cm45t3r)');
+            if (candlestickLib.isBullishInvertedHammer(c1)) cmBullPatterns.push('Inverted Hammer');
+            if (candlestickLib.isBullishEngulfing(c2, c1)) cmBullPatterns.push('Bullish Engulfing');
+            if (candlestickLib.isMorningStar(c3, c2, c1)) cmBullPatterns.push('Morning Star');
+            if (candlestickLib.isThreeWhiteSoldiers(c3, c2, c1)) cmBullPatterns.push('Three White Soldiers');
+            if (candlestickLib.isPiercingLine(c2, c1)) cmBullPatterns.push('Piercing Line');
+            if (candlestickLib.isBullishHarami(c2, c1)) cmBullPatterns.push('Bullish Harami');
+            if (candlestickLib.isBullishKicker(c2, c1)) cmBullPatterns.push('Bullish Kicker');
+            if (candlestickLib.isBullishMarubozu(c1)) cmBullPatterns.push('Bullish Marubozu');
+            if (candlestickLib.isTweezersBottom(c2, c1)) cmBullPatterns.push('Tweezers Bottom');
+
+            if (candlestickLib.isShootingStar(c2, c1)) cmBearPatterns.push('Shooting Star (cm45t3r)');
+            if (candlestickLib.isHangingMan(c2, c1)) cmBearPatterns.push('Hanging Man');
+            if (candlestickLib.isBearishEngulfing(c2, c1)) cmBearPatterns.push('Bearish Engulfing');
+            if (candlestickLib.isEveningStar(c3, c2, c1)) cmBearPatterns.push('Evening Star');
+            if (candlestickLib.isThreeBlackCrows(c3, c2, c1)) cmBearPatterns.push('Three Black Crows');
+            if (candlestickLib.isDarkCloudCover(c2, c1)) cmBearPatterns.push('Dark Cloud Cover');
+            if (candlestickLib.isBearishHarami(c2, c1)) cmBearPatterns.push('Bearish Harami');
+            if (candlestickLib.isBearishKicker(c2, c1)) cmBearPatterns.push('Bearish Kicker');
+            if (candlestickLib.isBearishMarubozu(c1)) cmBearPatterns.push('Bearish Marubozu');
+            if (candlestickLib.isTweezersTop(c2, c1)) cmBearPatterns.push('Tweezers Top');
+          } catch (e) { /* ignore pattern edge cases */ }
+
           const trend = ema9 >= ema20 ? 'BULLISH' : 'BEARISH';
           return {
             price: currentClose,
@@ -937,6 +969,8 @@ export class AutonomousTrader {
               l: Number(c.low.toFixed(asset.decimals)),
               c: Number(c.close.toFixed(asset.decimals))
             })),
+            cmBullPatterns,
+            cmBearPatterns,
             isBullishHammer,
             is9EMABounce,
             is20EMABounce,
@@ -1553,9 +1587,11 @@ export class AutonomousTrader {
       return;
     }
 
-    // Candlestick Pattern Triggers (Dual Zone: 9 EMA Momentum + 20 EMA Deep Value)
-    const isBullishAction = struct.isBullishHammer || struct.is9EMABounce || struct.is20EMABounce || struct.isBullishEngulfing;
-    const isBearishAction = struct.isShootingStar || struct.is9EMARejection || struct.is20EMARejection || struct.isBearishEngulfing;
+    // Candlestick Pattern Triggers (Dual Zone EMA + cm45t3r/candlestick 20-Pattern Skill)
+    const hasCmBull = Array.isArray(struct.cmBullPatterns) && struct.cmBullPatterns.length > 0;
+    const hasCmBear = Array.isArray(struct.cmBearPatterns) && struct.cmBearPatterns.length > 0;
+    const isBullishAction = struct.isBullishHammer || struct.is9EMABounce || struct.is20EMABounce || struct.isBullishEngulfing || hasCmBull;
+    const isBearishAction = struct.isShootingStar || struct.is9EMARejection || struct.is20EMARejection || struct.isBearishEngulfing || hasCmBear;
 
     // Symmetrical High-Probability Trend Setups (100% Anti-Bottom-Selling & Anti-Top-Buying)
     let setupType = null;
@@ -1581,7 +1617,9 @@ export class AutonomousTrader {
       (rsi >= 45 && rsi <= 66)
     ) {
       setupType = 'BUY';
-      patternName = struct.isBullishHammer
+      patternName = hasCmBull
+        ? `${struct.cmBullPatterns[0]} (cm45t3r/candlestick)`
+        : struct.isBullishHammer
         ? 'Bullish Pinbar at 9 EMA'
         : struct.is9EMABounce
         ? '9 EMA Momentum Bounce'
@@ -1602,7 +1640,9 @@ export class AutonomousTrader {
       (rsi <= 55 && rsi >= 38)
     ) {
       setupType = 'SELL';
-      patternName = struct.isShootingStar
+      patternName = hasCmBear
+        ? `${struct.cmBearPatterns[0]} (cm45t3r/candlestick)`
+        : struct.isShootingStar
         ? 'Shooting Star at 9 EMA'
         : struct.is9EMARejection
         ? '9 EMA Momentum Rejection'
