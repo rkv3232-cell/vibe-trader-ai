@@ -141,11 +141,33 @@ const NiftyLightweightChart = React.memo(({ livePrice = 95000, isRunning = true,
         autoScale: true,
         scaleMargins: { top: 0.1, bottom: 0.1 }
       },
+      localization: {
+        timeFormatter: (time) => {
+          const d = new Date(time * 1000);
+          return d.toLocaleString('en-IN', {
+            timeZone: 'Asia/Kolkata',
+            day: '2-digit',
+            month: 'short',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false
+          });
+        }
+      },
       timeScale: {
         borderColor: '#27272a',
         timeVisible: true,
         secondsVisible: false,
-        fixLeftEdge: true
+        fixLeftEdge: true,
+        tickMarkFormatter: (time) => {
+          const d = new Date(time * 1000);
+          return d.toLocaleTimeString('en-IN', {
+            timeZone: 'Asia/Kolkata',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false
+          });
+        }
       }
     });
 

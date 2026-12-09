@@ -358,7 +358,7 @@ export class AutonomousTrader {
 
   // Add a log with timestamp
   addLog(category, message) {
-    const time = new Date().toLocaleTimeString('en-IN', { hour12: false });
+    const time = new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false });
     const logItem = { time, category, message, id: Date.now() + Math.random() };
     this.logs.unshift(logItem);
     if (this.logs.length > 80) this.logs.pop();
@@ -1412,7 +1412,7 @@ export class AutonomousTrader {
       setupGrade: pos.setupGrade || 'A+',
       confluences: pos.confluences || [],
       openedAt: pos.openedAt,
-      closedAt: new Date().toLocaleTimeString('en-IN', { hour12: false })
+      closedAt: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })
     };
 
     this.tradeHistory.unshift(closedTrade);
@@ -1871,7 +1871,7 @@ Reply ONLY with valid JSON:
       highestPnL: 0,
       activeDecision: `Active ${type}: Monitoring 20 EMA & trailing momentum. Target: ₹${targetPrice}`,
       openedTimestamp: Date.now(),
-      openedAt: new Date().toLocaleTimeString('en-IN', { hour12: false })
+      openedAt: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })
     };
 
     this.addLog(
@@ -2103,7 +2103,7 @@ Write 1 brief insight (Hinglish/English, under 20 words) analyzing current insti
 
     const debateResult = {
       id: `debate_${Date.now()}`,
-      timestamp: new Date().toLocaleTimeString('en-IN', { hour12: false }),
+      timestamp: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false }),
       asset: asset.name,
       ticker: asset.symbol,
       currentPrice,
