@@ -25,7 +25,7 @@ export class AutonomousTrader {
   constructor() {
     this.isRunning = false;
     this.intervalId = null;
-    this.cycleSeconds = 6; // Evaluates live market every 6 seconds
+    this.cycleSeconds = 20; // Evaluates live 5m market every 20 seconds (low bandwidth, zero rate-limit)
 
     // 24/7/365 Dedicated Crypto Markets (Binance Vision Live Spot & 5m Klines)
     this.assets = {
